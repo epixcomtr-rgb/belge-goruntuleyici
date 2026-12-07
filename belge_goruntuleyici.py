@@ -22,6 +22,7 @@ import traceback
 import arsiv
 import baski
 import belgeler
+import cikar
 import goruntu_araclari as araclar
 import yazici
 
@@ -93,6 +94,7 @@ class Uygulama:
         self._toplanan = []
         self._toplama_bitti = True
         self._kirp_modu = False
+        self._arsiv_onekleri = {}       # iç arşiv -> çıkarırken hedefteki alt klasör (ör. "ic/ekler")
         self._secim_bas = None          # kırpma seçiminin başladığı tuval noktası
         self._secim_sayfa = None
 
@@ -559,12 +561,13 @@ class Uygulama:
         self.toplu_dugme.pack(side="top", fill="x", pady=(6, 0))
         alt = ttk.Frame(p)
         alt.pack(side="bottom", fill="x", pady=(6, 0))
-        ttk.Button(alt, text="Seçileni kaydet…", command=self.secileni_kaydet).pack(side="left")
-        self.panel_bilgi = ttk.Label(alt, text="", foreground="#666")
-        self.panel_bilgi.pack(side="right", padx=4)
+        ttk.Button(alt, text="Klasöre çıkar…", command=self.klasore_cikar).pack(side="left")
+        ttk.Button(alt, text="Seçileni kaydet…", command=self.secileni_kaydet).pack(side="left", padx=(4, 0))
+        self.panel_bilgi = ttk.Label(p, text="", foreground="#666")
+        self.panel_bilgi.pack(side="bottom", anchor="e", padx=4)
         orta = ttk.Frame(p)
         orta.pack(side="top", fill="both", expand=True, pady=(6, 0))
-        self.agac = ttk.Treeview(orta, columns=("boyut",), show="tree headings", selectmode="browse")
+        self.agac = ttk.Treeview(orta, columns=("boyut",), show="tree headings", selectmode="extended")
         self.agac.heading("#0", text="Ad", anchor="w")
         self.agac.heading("boyut", text="Boyut", anchor="e")
         self.agac.column("#0", width=int(230 * self.olcek), stretch=True)
@@ -582,6 +585,14 @@ class Uygulama:
         self.agac.bind("<Return>", self._agac_cift)
         self.agac.bind("<Button-1>", self._agac_tiklandi)
         self.agac.bind("<space>", self._bosluk_tusu)
+        self.agac.bind("<Button-3>", self._agac_sag_tik)
+        self.agac_menu = self.tk.Menu(self.agac, tearoff=False)
+        self.agac_menu.add_command(label="Aç", command=lambda: self._agac_cift())
+        self.agac_menu.add_command(label="Klasöre çıkar…", command=self.klasore_cikar)
+        self.agac_menu.add_command(label="Seçileni kaydet…", command=self.secileni_kaydet)
+        self.agac_menu.add_separator()
+        self.agac_menu.add_command(label="Tümünü işaretle", command=lambda: self.tumunu_isaretle(True))
+        self.agac_menu.add_command(label="İşaretlileri yazdır…", command=self.isaretlileri_yazdir)
         self.panel = p
 
     def _paneli_goster(self):
@@ -613,6 +624,7 @@ class Uygulama:
         self.dugumler.clear()
         self._cikarilan.clear()
         self._isaretli.clear()
+        self._arsiv_onekleri.clear()
 
     def arsivi_kapat(self):
         if self._belge_arsivden and self.belge is not None:
@@ -669,7 +681,7 @@ class Uygulama:
             self.agac.focus(ilk)
         self._durumu_guncelle()
         if not belge_sayisi:
-            self.durum.configure(text="Arşivde görüntülenebilecek belge yok. Dosyaları “Seçileni kaydet…” ile dışarı alabilirsiniz.")
+            self.durum.configure(text="Arşivde görüntülenebilecek belge yok. Dosyaları “Klasöre çıkar…” ile bilgisayara alabilirsiniz.")
         return True
 
     @staticmethod
@@ -772,7 +784,7 @@ class Uygulama:
     def _secileni_goster(self):
         self._secim_zamanlayici = None
         secim = self.agac.selection()
-        if not secim:
+        if len(secim) != 1:         # çoklu seçim: çıkarmak ya da kaydetmek için; belge açılmaz
             return
         bilgi = self.dugumler.get(secim[0])
         if bilgi and bilgi[2] == "belge":
@@ -827,6 +839,9 @@ class Uygulama:
             messagebox.showerror(PROGRAM, "İçteki arşiv açılamadı.\n\n%s" % e, parent=self.kok)
             return False
         self._arsivler.append(alt)
+        ust_a, ust_g, _t = self.dugumler[iid]
+        ust_onek = self._arsiv_onekleri.get(id(ust_a), "")
+        self._arsiv_onekleri[id(alt)] = "/".join(p for p in (ust_onek, os.path.splitext(ust_g.yol)[0]) if p)
         self.agac.delete(*cocuklar)
         self._agaca_ekle(iid, alt)
         self.agac.item(iid, open=True)
@@ -1012,6 +1027,51 @@ class Uygulama:
             self.ic_arsivi_ac(secim[0])
         elif bilgi[2] == "belge":
             self.girisi_ac(secim[0])
+
+    # ------------------------------------------------------------------ klasöre çıkar
+    def _agac_sag_tik(self, olay):
+        iid = self.agac.identify_row(olay.y)
+        if iid and iid not in self.agac.selection():
+            self.agac.selection_set(iid)
+            self.agac.focus(iid)
+        try:
+            self.agac_menu.tk_popup(olay.x_root, olay.y_root)
+        finally:
+            self.agac_menu.grab_release()
+
+    def secili_gruplar(self):
+        """Ağaçta seçili dosya ve klasörler: [(arşiv, girişler, önek)], dosya sayısı."""
+        gruplar = {}
+        for iid in self.agac.selection() if self._panel_gorunur else ():
+            a, g, tur = self.dugumler.get(iid, (None, None, None))
+            if a is None:
+                continue
+            kayit = gruplar.setdefault(id(a), [a, [], self._arsiv_onekleri.get(id(a), "")])
+            if tur == "klasor":
+                on = g.yol + "/"
+                kayit[1].extend(x for x in a.girisler if not x.klasor and x.yol.startswith(on))
+            else:
+                kayit[1].append(g)
+        sonuc, dosya = [], 0
+        for a, liste, onek in gruplar.values():
+            gorulen, tek = set(), []
+            for x in liste:
+                if id(x) not in gorulen:
+                    gorulen.add(id(x))
+                    tek.append(x)
+            if tek:
+                sonuc.append((a, tek, onek))
+                dosya += len(tek)
+        return sonuc, dosya
+
+    def klasore_cikar(self):
+        """Arşivin tamamını ya da seçilenleri (MP4 dahil her tür) klasöre çıkarır."""
+        if not self._arsivler:
+            return None
+        gruplar, dosya = self.secili_gruplar()
+        boyut = sum(g.boyut for _a, liste, _o in gruplar for g in liste)
+        ozet = "%d dosya, %s" % (dosya, self._boyut_metni(boyut))
+        return cikar.CikarmaPenceresi(self, self._arsivler[0], gruplar, ozet)
 
     def secileni_kaydet(self):
         import shutil
@@ -1678,6 +1738,47 @@ def _arsiv_beklenen(yol):
     return None
 
 
+def _cikarmayi_sina(uyg):
+    """Kök arşivi klasöre çıkar (yapı korunarak ve düz); sayı, boyut ve hedef dışına kaçış denetimi.
+    Ardından ağaçta ilk klasörü seçip yalnızca onu çıkar."""
+    import shutil
+    kok = uyg._arsivler[0]
+    dosyalar = [g for g in kok.girisler if not g.klasor]
+    ana = tempfile.mkdtemp(prefix="bg_cikar_sina_")
+    try:
+        for yapi in (True, False):
+            hedef = os.path.join(ana, "hedef", "yapi" if yapi else "duz")
+            is_ = cikar.CikarmaIsi([(kok, None, "")], hedef, yapiyi_koru=yapi)
+            is_._calistir()
+            if is_.durum["hata"]:
+                raise RuntimeError("klasöre çıkarma: %s" % is_.durum["hata"])
+            yazilan = [os.path.join(r, f) for r, _k, fs in os.walk(hedef) for f in fs]
+            if len(yazilan) != len(dosyalar) or is_.durum["yazilan"] != len(dosyalar):
+                raise RuntimeError("çıkarılan %d dosya, arşivde %d (yapı=%s)" % (len(yazilan), len(dosyalar), yapi))
+            if [y for y in yazilan if not cikar.icinde_mi(hedef, y)]:
+                raise RuntimeError("hedef klasörün dışına dosya yazıldı")
+            if sorted(os.path.getsize(y) for y in yazilan) != sorted(g.boyut for g in dosyalar):
+                raise RuntimeError("çıkarılan dosya boyutları arşivdekilerle tutmuyor")
+        # Hedefin dışında hiçbir şey oluşmamalı (../../kacak.txt gibi)
+        disari = [os.path.join(r, f) for r, _k, fs in os.walk(ana) for f in fs
+                  if not cikar.icinde_mi(os.path.join(ana, "hedef"), os.path.join(r, f))]
+        if disari:
+            raise RuntimeError("hedef dışına yazılan: %s" % disari[:3])
+        klasor = next((i for i in uyg.agac.get_children("") if uyg.dugumler.get(i, (0, 0, ""))[2] == "klasor"), None)
+        if klasor:
+            uyg.agac.selection_set(klasor)
+            gruplar, n = uyg.secili_gruplar()
+            hedef = os.path.join(ana, "secili")
+            is_ = cikar.CikarmaIsi(gruplar, hedef)
+            is_._calistir()
+            yazilan = [f for r, _k, fs in os.walk(hedef) for f in fs]
+            if is_.durum["hata"] or len(yazilan) != n or n == 0:
+                raise RuntimeError("seçili klasör çıkarılamadı: %s, %d / %d" % (is_.durum["hata"], len(yazilan), n))
+            uyg.agac.selection_remove(klasor)
+    finally:
+        shutil.rmtree(ana, ignore_errors=True)
+
+
 def _arsivi_sina(kok, uyg, yol, sifre):
     """Arşivi panelde açar, iç içe arşivler dahil bütün belgeleri tek tek açar.
     Dönüş: (açılan belge, toplam sayfa)."""
@@ -1702,6 +1803,7 @@ def _arsivi_sina(kok, uyg, yol, sifre):
             belge += 1
             sayfa += uyg.belge.sayfa_sayisi()
         bekleyen = list(uyg.agac.get_children(iid)) + bekleyen
+    _cikarmayi_sina(uyg)
     # Toplu yazdırma işaretleri: her belge işaretli gelmeli; Hiçbiri / Tümü çalışmalı
     if len(uyg._isaretli) != belge:
         raise RuntimeError("işaretli belge %d, açılan belge %d" % (len(uyg._isaretli), belge))

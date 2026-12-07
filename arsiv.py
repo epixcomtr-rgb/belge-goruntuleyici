@@ -314,7 +314,7 @@ def agac(girisler):
     Arşivde klasör kaydı olmasa bile ara klasörler oluşturulur."""
     kok = {}
     for g in girisler:
-        parcalar = [p for p in g.yol.split("/") if p not in ("", ".")]
+        parcalar = [p for p in g.yol.split("/") if p not in ("", ".", "..")]
         if not parcalar:
             continue
         dugum = kok

@@ -33,7 +33,12 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
   (hepsi işaretli gelir). "İşaretli N belgeyi yazdır" ile yazıcıyı bir kez seçersiniz; işaretli bütün
   belgeler (PDF, TIFF, UDF, resim; iç arşivlerdekiler dahil) tüm sayfalarıyla sırayla yazıcıya gider.
   Kutuya tıklayarak ya da Boşluk tuşuyla işaret kaldırılır; "Tümü" / "Hiçbiri" düğmeleri de var.
-- Arşivdeki görüntülenemeyen dosyaları "Seçileni kaydet…" ile bilgisayara çıkarın.
+- **Klasöre çıkarın:** arşivin tamamını ya da listede seçtiklerinizi (Ctrl/Shift ile çoklu seçim,
+  klasör seçilirse içindekilerin hepsi) MP4 dahil her türüyle bir klasöre çıkarın. Hedef klasörü seçin,
+  isterseniz arşivin adıyla yeni klasör açılsın; klasör yapısını koruyun ya da hepsini tek klasöre toplayın;
+  aynı adlı dosya varsa yeniden adlandır / üzerine yaz / atla. İlerleme çubuğu ve İptal var, bitince
+  klasör açılır. Arşivdeki "../" gibi yollar temizlenir: hiçbir dosya seçtiğiniz klasörün dışına yazılmaz.
+  Listede sağ tıkla da çıkarabilirsiniz; tek dosyayı başka adla kaydetmek için "Seçileni kaydet…".
 
 Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+K` kırp, `Ctrl+G` ekran görüntüsü, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
 `Ctrl+0` genişliğe sığdır, `Ctrl+R` döndür, `PgUp`/`PgDn` sayfa, `F11` tam ekran.

@@ -20,7 +20,7 @@ import udf_okuyucu
 
 Image.MAX_IMAGE_PIXELS = 600_000_000
 
-SURUM = "1.5.0"
+SURUM = "1.6.0"
 
 UZANTILAR = {
     ".pdf": "PDF", ".udf": "UDF",

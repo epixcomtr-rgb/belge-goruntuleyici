@@ -277,6 +277,22 @@ def arsivleri_uret(klasor):
             os.remove(os.path.join(gecici, ad))
         os.rmdir(gecici)
 
+    # 5) Tehlikeli yollar ve görüntülenemeyen dosyalar (MP4): klasöre çıkarma sınaması için.
+    #    Hiçbir dosya hedef klasörün dışına yazılmamalı; belge yok, yalnızca çıkarılır.
+    rnd = random.Random(7)
+    video = bytes(rnd.randrange(256) for _ in range(300000))
+    with zipfile.ZipFile(os.path.join(hedef, "tehlikeli.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("../../kacak.txt", b"disari kacmaya calisan dosya\n")
+        z.writestr("/mutlak.txt", b"mutlak yol\n")
+        z.writestr("C:\\win.txt", b"surucu harfi\n")
+        z.writestr("a/../../b.txt", b"ara kacis\n")
+        z.writestr("CON.txt", b"windows ayrilmis ad\n")
+        z.writestr("video.mp4", video)
+        z.writestr("Klasör/İç Klasör/çekim.mp4", video[:5000])
+        z.writestr("x/y/aynı.txt", b"bir\n")
+        z.writestr("z/aynı.txt", b"iki\n")
+    beklenen.append(("tehlikeli.zip", 0, 0))
+
     with open(os.path.join(hedef, "arsiv_beklenen.txt"), "w", encoding="utf-8") as f:
         for b in beklenen:
             f.write("%s %d %d\n" % b)
