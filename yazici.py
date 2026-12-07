@@ -272,3 +272,169 @@ def sayfalari_bas(hdc, belge, sayfalar, belge_adi, cikti=None, ilerleme=None):
         if not bitti:
             _gdi.AbortDoc(hdc)
     return len(sayfalar)
+
+
+# ----------------------------------------------------------------------------------------------
+# Yazıcı listesi, yazıcı ayarları (DEVMODE) ve hazır kâğıt görüntülerini basma.
+# Kendi yazdırma penceremiz (baski.py) bunları kullanır: kâğıt başına birden çok sayfa ve
+# önizleme Windows'un kendi penceresinde olmadığı için düzeni biz kurup yazıcıya veriyoruz.
+# ----------------------------------------------------------------------------------------------
+if sys.platform == "win32":
+    _ws = ctypes.WinDLL("winspool.drv")
+    _ws.EnumPrintersW.argtypes = [w.DWORD, w.LPWSTR, w.DWORD, ctypes.c_void_p, w.DWORD,
+                                  ctypes.POINTER(w.DWORD), ctypes.POINTER(w.DWORD)]
+    _ws.GetDefaultPrinterW.argtypes = [w.LPWSTR, ctypes.POINTER(w.DWORD)]
+    _ws.OpenPrinterW.argtypes = [w.LPWSTR, ctypes.POINTER(w.HANDLE), ctypes.c_void_p]
+    _ws.ClosePrinter.argtypes = [w.HANDLE]
+    _ws.DocumentPropertiesW.argtypes = [w.HWND, w.HANDLE, w.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, w.DWORD]
+    _ws.DocumentPropertiesW.restype = ctypes.c_long
+    _gdi.CreateICW.argtypes = [w.LPWSTR, w.LPWSTR, w.LPWSTR, ctypes.c_void_p]
+    _gdi.CreateICW.restype = ctypes.c_void_p
+
+    class PRINTER_INFO_4W(ctypes.Structure):
+        _fields_ = [("pPrinterName", w.LPWSTR), ("pServerName", w.LPWSTR), ("Attributes", w.DWORD)]
+
+    DM_OUT_BUFFER, DM_IN_PROMPT, DM_IN_BUFFER = 2, 4, 8
+    DM_ORIENTATION, DM_COPIES = 0x1, 0x100
+    _DM_FIELDS, _DM_ORIENTATION, _DM_COPIES = 72, 76, 86          # DEVMODEW içindeki konumlar
+    PHYSICALWIDTH, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY = 110, 111, 112, 113
+
+
+def yazicilari_listele():
+    """(yazıcı adları, varsayılan yazıcı adı). Windows dışında boş liste."""
+    if sys.platform != "win32":
+        return [], None
+    bayrak = 2 | 4   # PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS
+    gerek, adet = w.DWORD(0), w.DWORD(0)
+    _ws.EnumPrintersW(bayrak, None, 4, None, 0, ctypes.byref(gerek), ctypes.byref(adet))
+    adlar = []
+    if gerek.value:
+        tampon = ctypes.create_string_buffer(gerek.value)
+        if _ws.EnumPrintersW(bayrak, None, 4, tampon, gerek.value, ctypes.byref(gerek), ctypes.byref(adet)):
+            dizi = ctypes.cast(tampon, ctypes.POINTER(PRINTER_INFO_4W))
+            adlar = [dizi[i].pPrinterName for i in range(adet.value) if dizi[i].pPrinterName]
+    boy = w.DWORD(0)
+    _ws.GetDefaultPrinterW(None, ctypes.byref(boy))
+    varsayilan = None
+    if boy.value:
+        b = ctypes.create_unicode_buffer(boy.value)
+        if _ws.GetDefaultPrinterW(b, ctypes.byref(boy)):
+            varsayilan = b.value
+    return adlar, varsayilan
+
+
+class YaziciAyari:
+    """Bir yazıcının ayarları (DEVMODE baytları) ve kâğıt bilgisi."""
+
+    def __init__(self, ad):
+        self.ad = ad
+        self.devmode = None
+        h = w.HANDLE()
+        if not _ws.OpenPrinterW(ad, ctypes.byref(h), None):
+            raise YazdirmaHatasi("Yazıcı açılamadı: %s" % ad)
+        try:
+            boy = _ws.DocumentPropertiesW(None, h, ad, None, None, 0)
+            if boy <= 0:
+                raise YazdirmaHatasi("Yazıcı ayarları okunamadı: %s" % ad)
+            tampon = ctypes.create_string_buffer(boy)
+            if _ws.DocumentPropertiesW(None, h, ad, tampon, None, DM_OUT_BUFFER) < 0:
+                raise YazdirmaHatasi("Yazıcı ayarları okunamadı: %s" % ad)
+            self.devmode = tampon
+        finally:
+            _ws.ClosePrinter(h)
+
+    def _alan(self, konum, bicim):
+        return __import__("struct").unpack_from(bicim, self.devmode.raw, konum)[0]
+
+    def _yaz(self, konum, bicim, deger):
+        __import__("struct").pack_into(bicim, self.devmode, konum, deger)
+
+    @property
+    def yatay(self):
+        return self._alan(_DM_ORIENTATION, "<h") == 2
+
+    def yon_ayarla(self, yatay):
+        self._yaz(_DM_ORIENTATION, "<h", 2 if yatay else 1)
+        self._yaz(_DM_FIELDS, "<I", self._alan(_DM_FIELDS, "<I") | DM_ORIENTATION)
+        self._dogrula()
+
+    def _kopya_bir(self):
+        # Kopyaları biz basıyoruz; sürücü de çoğaltmasın
+        self._yaz(_DM_COPIES, "<h", 1)
+        self._yaz(_DM_FIELDS, "<I", self._alan(_DM_FIELDS, "<I") | DM_COPIES)
+
+    def _dogrula(self, hwnd=None, pencere=False):
+        h = w.HANDLE()
+        if not _ws.OpenPrinterW(self.ad, ctypes.byref(h), None):
+            return False
+        try:
+            mod = DM_IN_BUFFER | DM_OUT_BUFFER | (DM_IN_PROMPT if pencere else 0)
+            sonuc = _ws.DocumentPropertiesW(hwnd, h, self.ad, self.devmode, self.devmode, mod)
+            return sonuc == 1   # IDOK
+        finally:
+            _ws.ClosePrinter(h)
+
+    def ayar_penceresi(self, hwnd):
+        """Yazıcı sürücüsünün kendi ayar penceresi (kâğıt boyutu, kalite, tepsi…). Tamam'a basılırsa True."""
+        return self._dogrula(hwnd, pencere=True)
+
+    def kagit(self):
+        """(basılabilir alan genişlik, yükseklik piksel; dpi x, y; kâğıt mm genişlik, yükseklik)."""
+        ic = _gdi.CreateICW("WINSPOOL", self.ad, None, self.devmode)
+        if not ic:
+            raise YazdirmaHatasi("Yazıcı bilgisi alınamadı: %s" % self.ad)
+        try:
+            c = lambda k: _gdi.GetDeviceCaps(ic, k)  # noqa: E731
+            dx, dy = c(LOGPIXELSX) or 300, c(LOGPIXELSY) or 300
+            return (c(HORZRES), c(VERTRES), dx, dy,
+                    c(PHYSICALWIDTH) * 25.4 / dx, c(PHYSICALHEIGHT) * 25.4 / dy,
+                    c(PHYSICALOFFSETX) * 25.4 / dx, c(PHYSICALOFFSETY) * 25.4 / dy)
+        finally:
+            _gdi.DeleteDC(ic)
+
+    def kagitlari_bas(self, kagit_sayisi, kagit_ciz, belge_adi, kopya=1, cikti=None, ilerleme=None):
+        """kagit_ciz(k, (genişlik, yükseklik) piksel, dpi) -> PIL.Image; her kâğıt basılabilir alanın tamamına çizilir."""
+        from PIL import ImageWin
+        self._kopya_bir()
+        hdc = _gdi.CreateDCW("WINSPOOL", self.ad, None, self.devmode)
+        if not hdc:
+            raise YazdirmaHatasi("Yazıcıya bağlanılamadı: %s" % self.ad)
+        try:
+            pw, ph = _gdi.GetDeviceCaps(hdc, HORZRES), _gdi.GetDeviceCaps(hdc, VERTRES)
+            dpi = _gdi.GetDeviceCaps(hdc, LOGPIXELSX) or 300
+            # Bellek için en fazla 300 dpi'lik görüntü hazırlanır, yazıcı kendi çözünürlüğüne büyütür
+            oran = min(1.0, AZAMI_DPI / float(dpi))
+            hedef = (max(1, int(pw * oran)), max(1, int(ph * oran)))
+            di = DOCINFOW()
+            di.cbSize = ctypes.sizeof(DOCINFOW)
+            di.lpszDocName = belge_adi[:200]
+            di.lpszOutput = cikti
+            if _gdi.StartDocW(hdc, ctypes.byref(di)) <= 0:
+                raise YazdirmaHatasi("Yazdırma başlatılamadı. Yazıcı hazır olmayabilir ya da işlem iptal edildi.")
+            bitti = False
+            try:
+                _gdi.SetStretchBltMode(hdc, HALFTONE)
+                _gdi.SetBrushOrgEx(hdc, 0, 0, None)
+                toplam = kagit_sayisi * max(1, kopya)
+                n = 0
+                for _k in range(max(1, kopya)):
+                    for k in range(kagit_sayisi):
+                        if ilerleme:
+                            ilerleme(n, toplam)
+                        im = kagit_ciz(k, hedef, dpi * oran)
+                        if _gdi.StartPage(hdc) <= 0:
+                            raise YazdirmaHatasi("Kâğıt %d yazıcıya gönderilemedi." % (k + 1))
+                        ImageWin.Dib(im.convert("RGB")).draw(hdc, (0, 0, pw, ph))
+                        if _gdi.EndPage(hdc) <= 0:
+                            raise YazdirmaHatasi("Kâğıt %d yazıcıya gönderilemedi." % (k + 1))
+                        n += 1
+                if ilerleme:
+                    ilerleme(toplam, toplam)
+                _gdi.EndDoc(hdc)
+                bitti = True
+            finally:
+                if not bitti:
+                    _gdi.AbortDoc(hdc)
+            return toplam
+        finally:
+            _gdi.DeleteDC(hdc)

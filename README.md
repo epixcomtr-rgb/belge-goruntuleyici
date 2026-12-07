@@ -18,8 +18,11 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
 - Genişliğe ya da tam sayfaya sığdırın, sayfaları 90° döndürün.
 - Her belgeyi **PDF olarak kaydedin**. UDF'ler yazı olarak kalır, aranabilir ve net basılır.
 - Açık sayfayı PNG, JPG ya da TIFF olarak kaydedin.
-- Yazdırın: Windows'un yazdırma penceresi açılır; yazıcıyı, **tüm sayfaları, geçerli sayfayı ya da
-  "1-3, 5" gibi sayfaları** ve kopya sayısını seçersiniz. Belge PDF'e çevrilmeden doğrudan yazıcıya gider.
+- **Yazdırın, önizleyerek:** yazıcı, kopya, **tüm sayfalar / geçerli sayfa / "1-3, 5"**,
+  **kâğıt başına 1, 2 (yan yana), 4 (2×2), 6 ya da 9 sayfa**, kâğıt yönü (otomatik / dikey / yatay),
+  sığdır ya da kâğıdı doldur, kenar boşluğu, çerçeve. Bütün sayfaları ⟲ ⟳ ile döndürün ya da
+  önizlemede bir sayfaya tıklayıp yalnızca onu döndürün. Kâğıt boyutu ve kalite için "Yazıcı ayarları…".
+  Belge PDF'e çevrilmeden yazıcıya gider; istenirse aynı düzen "PDF olarak kaydet" ile dosyaya da alınır.
 - **Arşivdeki belgeleri topluca yazdırın:** soldaki listede her belgenin yanında işaret kutusu var
   (hepsi işaretli gelir). "İşaretli N belgeyi yazdır" ile yazıcıyı bir kez seçersiniz; işaretli bütün
   belgeler (PDF, TIFF, UDF, resim; iç arşivlerdekiler dahil) tüm sayfalarıyla sırayla yazıcıya gider.
@@ -28,6 +31,14 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
 
 Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
 `Ctrl+0` genişliğe sığdır, `Ctrl+R` döndür, `PgUp`/`PgDn` sayfa, `F11` tam ekran.
+
+## Sağ tık → yazdır (birden çok dosya)
+
+`ilisklendir.bat`'ı bir kez çalıştırdıktan sonra Explorer'da bir ya da birden çok dosya seçin
+(PDF, resim, TIFF, UDF, hatta ZIP/RAR), sağ tıklayıp **“Belge Görüntüleyici ile yazdır”** deyin.
+Seçtiğiniz bütün dosyalar tek yazdırma penceresinde toplanır; örneğin 4 dekontu tek kâğıda 2×2 basabilirsiniz.
+Dosyalar ada göre sıralanır ("(2)", "(10)"dan önce gelir); pencerede ▲ ▼ ile sırayı değiştirebilirsiniz.
+Windows 11'de sağ tık menüsünde önce **“Daha fazla seçenek göster”**e basın (ya da Shift+F10).
 
 ## Çift tıklayınca açılsın
 

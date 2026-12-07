@@ -11,7 +11,7 @@ permissions:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
-  SURUM: "1.2.0"
+  SURUM: "1.3.0"
 
 jobs:
   derle:
@@ -164,7 +164,55 @@ jobs:
             "[toplu $a] $($pdfler.Count) belge / $toplam sayfa (beklenen $($b[0]) / $($b[1]))" | Tee-Object -Append kayit\yazdir.log
             if ($pdfler.Count -ne $b[0] -or $toplam -ne $b[1]) { $hata++ }
           }
+          # Kâğıt başına birden çok sayfa: 6 + 3 + 1 = 10 sayfa
+          $dosyalar = @('pdf_cok.pdf', 'tiff_g3_faks.tif', 'resim_foto.jpg') | ForEach-Object { "`"$PWD\test_dosyalari\$_`"" }
+          foreach ($d in @(@{n=1; k=10; yatay=$false}, @{n=2; k=5; yatay=$true}, @{n=4; k=3; yatay=$false}, @{n=9; k=2; yatay=$false})) {
+            $cikti = "$is\duzen_$($d.n).pdf"
+            $p = Start-Process -FilePath $exe -ArgumentList (@('--duzen-test', '"Microsoft Print to PDF"', "$($d.n)", "`"$cikti`"") + $dosyalar) -WorkingDirectory $is -Wait -PassThru
+            Get-Content "$is\duzen_raporu.txt" -Encoding utf8 | Tee-Object -Append kayit\yazdir.log
+            Start-Sleep -Seconds 2
+            if (-not (Test-Path $cikti)) { "[düzen $($d.n)] çıktı yok"; $hata++; continue }
+            $bilgi = python -c "import pypdfium2,sys; d=pypdfium2.PdfDocument(sys.argv[1]); g,y=d[0].get_size(); print(len(d), int(g>y))" $cikti
+            $n, $yatay = $bilgi -split ' '
+            "[düzen $($d.n)/kâğıt] $n kâğıt, yatay=$yatay (beklenen $($d.k), $([int]$d.yatay))" | Tee-Object -Append kayit\yazdir.log
+            if ([int]$n -ne $d.k -or [int]$yatay -ne [int]$d.yatay) { $hata++ }
+          }
           if ($hata -ne 0) { throw "$hata yazdırma sınaması başarısız" }
+
+      - name: Sağ tık menüsü ve çoklu dosya toplama
+        id: sagtik
+        run: |
+          $exe = "$PWD\dist\BelgeGoruntuleyici\BelgeGoruntuleyici.exe"
+          $hata = 0
+          Start-Process -FilePath $exe -ArgumentList @('--ilisklendir', '--sessiz') -Wait
+          $komut = (Get-ItemProperty -Path 'HKCU:\Software\Classes\SystemFileAssociations\.pdf\shell\BelgeGoruntuleyici.Yazdir\command' -ErrorAction SilentlyContinue).'(default)'
+          $metin = (Get-ItemProperty -Path 'HKCU:\Software\Classes\SystemFileAssociations\.jpg\shell\BelgeGoruntuleyici.Yazdir' -ErrorAction SilentlyContinue).MUIVerb
+          $udf = (Get-ItemProperty -Path 'HKCU:\Software\Classes\.udf' -ErrorAction SilentlyContinue).'(default)'
+          "pdf komutu: $komut" | Tee-Object kayit\sagtik.log
+          "jpg menü metni: $metin" | Tee-Object -Append kayit\sagtik.log
+          ".udf: $udf" | Tee-Object -Append kayit\sagtik.log
+          if ($komut -notlike "*BelgeGoruntuleyici.exe*--yazdir*%1*") { $hata++ }
+          if ($metin -ne 'Belge Görüntüleyici ile yazdır') { $hata++ }
+          if ($udf -ne 'BelgeGoruntuleyici.Belge') { $hata++ }
+          Start-Process -FilePath $exe -ArgumentList @('--ilisklendirmeyi-kaldir', '--sessiz') -Wait
+          $kalan = Test-Path 'HKCU:\Software\Classes\SystemFileAssociations\.pdf\shell\BelgeGoruntuleyici.Yazdir'
+          "kaldırıldıktan sonra kalan: $kalan" | Tee-Object -Append kayit\sagtik.log
+          if ($kalan) { $hata++ }
+          # Explorer'ın her dosya için ayrı başlattığı kopyaları taklit et: ilk açılan hepsini toplamalı
+          $env:BG_YAZDIR_TOPLA_RAPOR = "$PWD\topla_raporu.txt"
+          $t = "$PWD\test_dosyalari"
+          $ana = Start-Process -FilePath $exe -ArgumentList @('--yazdir', "`"$t\pdf_tek.pdf`"") -PassThru
+          Start-Sleep -Milliseconds 300
+          foreach ($f in @('tiff_g4.tif', 'udf_dilekce.udf', 'resim_foto.jpg')) {
+            Start-Process -FilePath $exe -ArgumentList @('--yazdir', "`"$t\$f`"")
+          }
+          $ana.WaitForExit(60000) | Out-Null
+          Remove-Item Env:\BG_YAZDIR_TOPLA_RAPOR
+          $liste = @(Get-Content topla_raporu.txt -Encoding utf8 -ErrorAction SilentlyContinue | Where-Object { $_ })
+          "toplanan: $($liste.Count)" | Tee-Object -Append kayit\sagtik.log
+          $liste | Tee-Object -Append kayit\sagtik.log
+          if ($liste.Count -ne 4) { $hata++ }
+          if ($hata -ne 0) { throw "$hata sağ tık sınaması başarısız" }
 
       - name: Zip'leri hazırla
         id: zip
@@ -221,6 +269,7 @@ jobs:
           $r.Add("| 7-Zip bileşeni | ${{ steps.yedizip.outcome }} |")
           $r.Add("| exe sınama | ${{ steps.sina.outcome }} |")
           $r.Add("| doğrudan yazdırma | ${{ steps.yazdir.outcome }} |")
+          $r.Add("| sağ tık / toplama | ${{ steps.sagtik.outcome }} |")
           $r.Add("| zip | ${{ steps.zip.outcome }} |")
           $r.Add("| release | ${{ steps.release.outcome }} |")
           if (Test-Path kayit) {

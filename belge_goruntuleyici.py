@@ -9,6 +9,9 @@ Kullanım:
   BelgeGoruntuleyici.exe --selftest <dosyalar...> [--sifre X] -> selftest_raporu.txt
   BelgeGoruntuleyici.exe --yazdir-test <dosya> <yazıcı> <çıktı> -> yazdir_raporu.txt
   BelgeGoruntuleyici.exe --yazdir-toplu-test <arşiv> <yazıcı> <klasör> [--sifre X] -> toplu_yazdir_raporu.txt
+  BelgeGoruntuleyici.exe --yazdir <dosyalar…>          (sağ tık: önizlemeli yazdırma penceresi)
+  BelgeGoruntuleyici.exe --ilisklendir | --ilisklendirmeyi-kaldir [--sessiz]
+  BelgeGoruntuleyici.exe --duzen-test <yazıcı|PDF> <kâğıt başına> <çıktı> <dosyalar…> -> duzen_raporu.txt
 """
 import os
 import sys
@@ -17,8 +20,12 @@ import time
 import traceback
 
 import arsiv
+import baski
 import belgeler
 import yazici
+
+KUYRUK = os.path.join(tempfile.gettempdir(), "BelgeGoruntuleyici", "yazdir_kuyrugu")
+_KILIT = None
 
 PROGRAM = "Belge Görüntüleyici"
 EPIX_ADRES = "https://www.epix.tr/"
@@ -75,6 +82,10 @@ class Uygulama:
         self._secim_zamanlayici = None
         self._isaretli = set()          # toplu yazdırma için işaretli belge düğümleri
         self._yazdiriyor = False
+        self._baski_penceresi = None
+        self._baski_arsivleri = []      # sağ tık yazdırmada açılan arşivler
+        self._toplanan = []
+        self._toplama_bitti = True
 
         kok.title(PROGRAM)
         kok.geometry("%dx%d" % (int(1220 * min(self.olcek, 1.25)), int(820 * min(self.olcek, 1.25))))
@@ -345,50 +356,114 @@ class Uygulama:
             messagebox.showerror(PROGRAM, "Sayfa kaydedilemedi.\n\n%s" % e, parent=self.kok)
 
     def yazdir(self):
-        from tkinter import messagebox
+        """Önizlemeli yazdırma penceresi: kâğıt başına 1/2/4/6/9 sayfa, yön, döndürme, sayfa aralığı."""
         if not self.belge:
             return
-        if yazici.destekleniyor():
-            def ilerleme(n, toplam):
-                self.durum.configure(text="Yazdırılıyor: %d / %d sayfa…" % (min(n + 1, toplam), toplam)
-                                     if n < toplam else "Yazıcıya gönderildi: %d sayfa." % toplam)
-                self.kok.update()
-            try:
-                self.kok.configure(cursor="watch")
-                n = yazici.pencereyle_yazdir(self.belge, self.gecerli_sayfa(), yazici.pencere_kolu(self.kok),
-                                             self.belge.ad, ilerleme=ilerleme)
-                if not n:
-                    self._durumu_guncelle()
-            except Exception as e:
-                messagebox.showerror(PROGRAM, "Yazdırılamadı.\n\n%s" % e, parent=self.kok)
-                self._durumu_guncelle()
-            finally:
-                self.kok.configure(cursor="")
-            return
-        # Windows dışında: PDF'e çevirip sistemin PDF programına bırak
+        b = self.belge
+        k = baski.Kaynak(b.ad, lambda: b, kapat_gerek=False)
+        self.yazdirma_penceresi([k], gecerli=self.gecerli_sayfa(), baslik="Yazdır — %s" % b.ad)
+
+    def yazdirma_penceresi(self, kaynaklar, gecerli=None, baslik="Yazdır"):
+        from tkinter import messagebox
+        if not kaynaklar:
+            return None
+        if self._baski_penceresi is not None and self._baski_penceresi.p.winfo_exists():
+            self._baski_penceresi.kaynak_ekle(kaynaklar)
+            self._baski_penceresi.p.lift()
+            return self._baski_penceresi
         try:
-            klasor = os.path.join(tempfile.gettempdir(), "BelgeGoruntuleyici")
-            os.makedirs(klasor, exist_ok=True)
-            hedef = os.path.join(klasor, os.path.splitext(self.belge.ad)[0] + "-yazdir.pdf")
-            belgeler.pdf_olarak_kaydet(self.belge, hedef)
+            self._baski_penceresi = baski.YazdirmaPenceresi(self.kok, kaynaklar, baslik=baslik, gecerli=gecerli,
+                                                            olcek=self.olcek, durum=self.durum)
         except Exception as e:
-            messagebox.showerror(PROGRAM, "Yazdırma hazırlanamadı.\n\n%s" % e, parent=self.kok)
-            return
-        if sys.platform == "win32":
+            for k in kaynaklar:
+                k.kapat()
+            messagebox.showerror(PROGRAM, "Yazdırma penceresi açılamadı.\n\n%s" % e, parent=self.kok)
+            return None
+        return self._baski_penceresi
+
+    def _dosyayi_ac(self, yol):
+        """Sağ tık yazdırmada tek dosyayı açar; şifreli PDF'te şifre sorar."""
+        sifre, yanlis = None, False
+        while True:
             try:
-                os.startfile(hedef, "print")
-                self.durum.configure(text="Yazıcıya gönderildi.")
+                return belgeler.ac(yol, sifre=sifre)
+            except belgeler.SifreGerekli as e:
+                sifre = self._sifre_sor("“%s” şifreli. Şifreyi yazın:" % os.path.basename(yol), e.yanlis or yanlis)
+                if sifre is None:
+                    return None
+                yanlis = True
+
+    def dosya_kaynaklari(self, yollar):
+        """Dosya yollarından yazdırma kaynakları. Arşivlerin içindeki belgeler tek tek eklenir."""
+        kaynaklar = []
+        for y in yollar:
+            ad = os.path.basename(y)
+            if arsiv.arsiv_mi(y):
+                a, sifre, yanlis = None, None, False
+                while a is None:
+                    try:
+                        a = arsiv.ac(y, sifre=sifre)
+                    except arsiv.ArsivSifreGerekli as e:
+                        sifre = self._sifre_sor("“%s” şifreli. Şifreyi yazın:" % ad, e.yanlis or yanlis)
+                        if sifre is None:
+                            break
+                        yanlis = True
+                    except Exception as e:
+                        hata = e
+                        kaynaklar.append(baski.Kaynak(ad, lambda hata=hata: (_ for _ in ()).throw(hata)))
+                        break
+                if a is None:
+                    continue
+                self._baski_arsivleri.append(a)
+                girisler = [g for g in a.girisler if not g.klasor
+                            and os.path.splitext(g.ad)[1].lower() in belgeler.UZANTILAR]
+                for g in sorted(girisler, key=lambda g: dogal_anahtar(g.yol)):
+                    kaynaklar.append(baski.Kaynak("%s › %s" % (ad, g.yol),
+                                                  lambda a=a, g=g: belgeler.ac(a.cikar(g))))
+            else:
+                kaynaklar.append(baski.Kaynak(ad, lambda y=y: self._dosyayi_ac(y)))
+        return kaynaklar
+
+    def yazdir_toplama_baslat(self, dosyalar):
+        """Explorer'da sağ tık → yazdır: diğer kopyaların kuyruğa yazdığı dosyaları da toplar."""
+        self._toplanan = list(dosyalar)
+        self._toplama_bitti = False
+        self._kuyruk_bas = self._kuyruk_son = time.time()
+        self.durum.configure(text="Yazdırılacak dosyalar toplanıyor…")
+        self._kuyruk_dongu()
+
+    def _kuyruk_dongu(self):
+        yeni = kuyrugu_oku()
+        simdi = time.time()
+        if yeni:
+            self._kuyruk_son = simdi
+        if not self._toplama_bitti:
+            self._toplanan += yeni
+            if simdi - self._kuyruk_son < 1.5 or simdi - self._kuyruk_bas < 2.0:
+                self.kok.after(150, self._kuyruk_dongu)
                 return
-            except OSError:
+            self._toplama_bitti = True
+            dosyalar = sorted(tekil(self._toplanan), key=lambda y: dogal_anahtar(os.path.basename(y)))
+            rapor = os.environ.get("BG_YAZDIR_TOPLA_RAPOR")
+            if rapor:
+                with open(rapor, "w", encoding="utf-8") as f:
+                    f.write("\n".join(dosyalar) + "\n")
+                self.kok.after(10, self.kapat)
+                return
+            ilk = next((d for d in dosyalar if not arsiv.arsiv_mi(d)), None)
+            if ilk:
                 try:
-                    os.startfile(hedef)
-                    messagebox.showinfo(PROGRAM, "Belge PDF olarak açıldı. Oradan yazdırabilirsiniz.",
-                                        parent=self.kok)
-                    return
-                except OSError:
+                    self.yukle(ilk, sessiz=True)
+                except Exception:
                     pass
-        messagebox.showinfo(PROGRAM, "Bilgisayarda PDF açan bir program bulunamadı.\n"
-                            "Belge şuraya PDF olarak kaydedildi:\n\n%s" % hedef, parent=self.kok)
+            self.yazdirma_penceresi(self.dosya_kaynaklari(dosyalar),
+                                    baslik="Yazdır — %d dosya" % len(dosyalar) if len(dosyalar) > 1 else "Yazdır")
+            self._durumu_guncelle()
+        elif yeni:
+            # Pencere açıkken ya da sonradan sağ tıkla gelen dosyalar
+            self.yazdirma_penceresi(self.dosya_kaynaklari(sorted(tekil(yeni), key=lambda y: dogal_anahtar(os.path.basename(y)))),
+                                    baslik="Yazdır")
+        self.kok.after(500, self._kuyruk_dongu)
 
     # ------------------------------------------------------------------ logo ve bağlantı
     def _logolari_hazirla(self):
@@ -428,6 +503,11 @@ class Uygulama:
                 self.belge.kapat()
                 self.belge = None
             self._arsivleri_temizle()
+            for a in self._baski_arsivleri:
+                try:
+                    a.kapat()
+                except Exception:
+                    pass
         finally:
             self.kok.destroy()
 
@@ -830,24 +910,9 @@ class Uygulama:
         if not sira:
             messagebox.showinfo(PROGRAM, "Yazdırılacak belge işaretli değil.", parent=self.kok)
             return
-        if not yazici.destekleniyor():
-            messagebox.showinfo(PROGRAM, "Toplu yazdırma yalnızca Windows'ta çalışır.", parent=self.kok)
-            return
-        try:
-            is_ = yazici.TopluYazdirma.pencereyle(yazici.pencere_kolu(self.kok), len(sira))
-        except Exception as e:
-            messagebox.showerror(PROGRAM, "Yazdırma başlatılamadı.\n\n%s" % e, parent=self.kok)
-            return
-        if is_ is None:
-            return
-        basarili, sayfa, hatalar = self._toplu_bas(is_, sira)
-        ozet = "%d belge (%d sayfa) yazıcıya gönderildi." % (basarili, sayfa)
-        self.durum.configure(text=ozet)
-        if hatalar:
-            messagebox.showwarning(PROGRAM, ozet + "\n\nYazdırılamayanlar:\n" + "\n".join(hatalar[:15]),
-                                   parent=self.kok)
-        else:
-            messagebox.showinfo(PROGRAM, ozet, parent=self.kok)
+        kaynaklar = [baski.Kaynak(self.dugumler[iid][1].ad, (lambda iid=iid: self._toplu_icin_ac(iid)))
+                     for iid in sira]
+        self.yazdirma_penceresi(kaynaklar, baslik="Yazdır — %d belge" % len(kaynaklar))
 
     def _toplu_bas(self, is_, sira, sessiz=False, sifre=None, cikti_klasoru=None):
         """Belgeleri sırayla yazdırır; biri yazdırılamazsa diğerlerine devam eder.
@@ -1221,6 +1286,134 @@ class Uygulama:
 
 
 # ---------------------------------------------------------------------- kendi kendini sınama
+def dogal_anahtar(ad):
+    """"Dekont (2).pdf" "Dekont (10).pdf"den önce gelsin."""
+    import re
+    return [int(p) if p.isdigit() else p.casefold() for p in re.split(r"(\d+)", ad)]
+
+
+def tekil(yollar):
+    gorulen, sonuc = set(), []
+    for y in yollar:
+        k = os.path.normcase(os.path.abspath(y))
+        if k not in gorulen:
+            gorulen.add(k)
+            sonuc.append(os.path.abspath(y))
+    return sonuc
+
+
+def ana_kopya_mi():
+    """Sağ tık yazdırmada ilk açılan kopya mı? (Windows'ta adlandırılmış kilit.)"""
+    global _KILIT
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    _KILIT = k32.CreateMutexW(None, False, "Local\\BelgeGoruntuleyici.Yazdir")
+    return ctypes.get_last_error() != 183      # ERROR_ALREADY_EXISTS
+
+
+def kuyruga_yaz(yollar):
+    os.makedirs(KUYRUK, exist_ok=True)
+    for n, y in enumerate(yollar):
+        ad = os.path.join(KUYRUK, "%020d_%d_%d.txt" % (time.time_ns(), os.getpid(), n))
+        with open(ad + ".tmp", "w", encoding="utf-8") as f:
+            f.write(os.path.abspath(y))
+        os.replace(ad + ".tmp", ad)
+
+
+def kuyrugu_oku(eski_sil=False):
+    try:
+        adlar = sorted(a for a in os.listdir(KUYRUK) if a.endswith(".txt"))
+    except OSError:
+        return []
+    sonuc = []
+    for a in adlar:
+        yol = os.path.join(KUYRUK, a)
+        try:
+            if eski_sil and time.time() - os.path.getmtime(yol) > 120:
+                os.remove(yol)
+                continue
+            with open(yol, encoding="utf-8") as f:
+                sonuc.append(f.read().strip())
+            os.remove(yol)
+        except OSError:
+            pass
+    return [s for s in sonuc if s]
+
+
+def ilisklendirme_modu(argv):
+    import kayit
+    sessiz = "--sessiz" in argv
+    try:
+        if argv[0] == "--ilisklendir":
+            kayit.ilisklendir()
+            mesaj = ("Tamam.\n\n• UDF ve TIFF dosyaları çift tıklayınca Belge Görüntüleyici ile açılır.\n"
+                     "• PDF, resim ve ZIP/RAR dosyalarında: sağ tık → Birlikte aç → Belge Görüntüleyici.\n"
+                     "• Bir ya da birden çok dosya seçip sağ tık → “%s”.\n\n"
+                     "Windows 11'de sağ tık menüsünde “Daha fazla seçenek göster”e basın (ya da Shift+F10).\n"
+                     "Programın klasörünü taşırsanız ilisklendir.bat'ı yeniden çalıştırın." % kayit.FIIL_METNI)
+        else:
+            kayit.kaldir()
+            mesaj = "İlişkilendirme ve sağ tık menüsü kaldırıldı."
+        kod = 0
+    except Exception as e:
+        mesaj, kod = "İşlem yapılamadı.\n\n%s" % e, 1
+    belgeler._yaz(mesaj)
+    if not sessiz:
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            r = tk.Tk()
+            r.withdraw()
+            (messagebox.showinfo if kod == 0 else messagebox.showerror)(PROGRAM, mesaj)
+            r.destroy()
+        except Exception:
+            pass
+    return kod
+
+
+def duzen_testi(argv):
+    """--duzen-test <yazıcı adı | PDF> <kâğıt başına sayfa> <çıktı> <dosyalar…> [--yon dikey|yatay]
+    Pencere açmadan düzenli baskı yapar (sınama için)."""
+    rapor = ["%s %s - düzen sınaması" % (PROGRAM, belgeler.SURUM)]
+    kod = 0
+    yon = "otomatik"
+    if "--yon" in argv:
+        k = argv.index("--yon")
+        yon = argv[k + 1]
+        argv = argv[:k] + argv[k + 2:]
+    is_ = None
+    try:
+        hedef, n, cikti, dosyalar = argv[0], int(argv[1]), os.path.abspath(argv[2]), argv[3:]
+        kaynaklar = [baski.Kaynak(os.path.basename(d), lambda d=d: belgeler.ac(d)) for d in dosyalar]
+        is_ = baski.BaskiIsi(kaynaklar)
+        is_.ayar.sayfa_basina = n
+        is_.ayar.yon = yon
+        is_.ac()
+        sayfa, kagit = len(is_.ogeler()), is_.kagit_sayisi()
+        if hedef.upper() == "PDF":
+            is_.pdf_kaydet(cikti)
+        else:
+            a = yazici.YaziciAyari(hedef)
+            a.yon_ayarla(is_.kagit_yatay())
+            is_.yaziciya_bas(a, "Düzen sınaması", cikti=cikti)
+        rapor.append("DUZEN: %d sayfa, %d kağıt, %s" % (sayfa, kagit, "yatay" if is_.kagit_yatay() else "dikey"))
+    except Exception as e:
+        kod = 1
+        rapor.append("HATA: %s" % e)
+        rapor.append(traceback.format_exc())
+    finally:
+        if is_ is not None:
+            is_.kapat()
+    with open("duzen_raporu.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(rapor) + "\n")
+    belgeler._yaz("\n".join(rapor))
+    return kod
+
+
 def _arsiv_beklenen(yol):
     """Arşivin yanındaki arsiv_beklenen.txt'de "ad belge_sayısı sayfa_sayısı" satırı varsa döndürür."""
     dosya = os.path.join(os.path.dirname(os.path.abspath(yol)), "arsiv_beklenen.txt")
@@ -1425,6 +1618,19 @@ def main(argv=None):
     if argv and argv[0] == "--yazdir-toplu-test":
         dpi_farkindaligi()
         return toplu_yazdir_testi(argv[1:])
+    if argv and argv[0] in ("--ilisklendir", "--ilisklendirmeyi-kaldir"):
+        return ilisklendirme_modu(argv)
+    if argv and argv[0] == "--duzen-test":
+        return duzen_testi(argv[1:])
+    yazdirilacak = None
+    if argv and argv[0] == "--yazdir":
+        yazdirilacak = [os.path.abspath(a) for a in argv[1:] if not a.startswith("--")]
+        if not ana_kopya_mi():
+            # Explorer birden çok dosya için programı ayrı ayrı başlatır: ilk açılana bırak
+            kuyruga_yaz(yazdirilacak)
+            return 0
+        # Bizden önce davranan kopyaların bıraktığı dosyalar da bizim; yalnızca bayatları (2 dk) at
+        yazdirilacak += kuyrugu_oku(eski_sil=True)
 
     dpi_farkindaligi()
     import tkinter as tk
@@ -1453,6 +1659,10 @@ def main(argv=None):
         kok.mainloop()
         return 0 if sonuc["hata"] == 0 else 1
 
+    if yazdirilacak is not None:
+        kok.after(50, lambda: uyg.yazdir_toplama_baslat(yazdirilacak))
+        kok.mainloop()
+        return 0
     dosya = next((a for a in argv if not a.startswith("--")), None)
     if dosya:
         kok.after(100, lambda: uyg.arsiv_ac(dosya) if arsiv.arsiv_mi(dosya) else uyg.yukle(dosya))
