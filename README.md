@@ -47,6 +47,12 @@ PDF, resim ve ZIP/RAR/7z dosyaları için de "Birlikte aç" listesine eklenir (W
 varsayılanlığı değişmez). Yönetici izni istemez,
 yalnızca sizin kullanıcınız için geçerlidir. Geri almak için `ilisklendirmeyi_kaldir.bat`.
 
+Her dosya türü kendi ikonuyla görünür: ikonun sol alt köşesinde PDF, RAR, ZIP, TIF, UDF, JPG… etiketi.
+Böylece Belge Görüntüleyici'yi PDF ve RAR için varsayılan yapsanız da dosyaları ikonlarından ayırt edersiniz.
+İkonlar `%LOCALAPPDATA%\BelgeGoruntuleyici\ikonlar` klasörüne kopyalanır (kaldırınca silinir).
+Bir türün varsayılanını eski bir sürümle seçtiyseniz `ilisklendir.bat` bunu söyler; o tür için bir kez
+sağ tık → Birlikte aç → Başka bir uygulama seç → Belge Görüntüleyici → "Her zaman" deyin.
+
 Programın klasörünü taşırsanız `ilisklendir.bat`'ı yeni yerinde bir kez daha çalıştırın.
 
 ## Windows uyarısı

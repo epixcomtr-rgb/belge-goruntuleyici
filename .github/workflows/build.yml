@@ -11,7 +11,7 @@ permissions:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
-  SURUM: "1.3.0"
+  SURUM: "1.4.0"
 
 jobs:
   derle:
@@ -53,8 +53,10 @@ jobs:
           "beklenen: $beklenen"; "gelen   : $gelen"
           if ($gelen -ne $beklenen) { throw "Kaynaktan --check sonucu farklı" }
 
-      - name: İkon
-        run: python ikon_uret.py ikon.ico
+      - name: İkon, tür ikonları, sürüm bilgisi
+        run: |
+          python ikon_uret.py ikon.ico --turler ikonlar
+          python surum_bilgisi.py $env:SURUM surum.txt
 
       - name: 7-Zip bileşenini hazırla (RAR / 7z okuma için)
         id: yedizip
@@ -73,7 +75,7 @@ jobs:
             --collect-all pypdfium2 --collect-all pypdfium2_raw `
             --collect-data reportlab --collect-submodules reportlab.pdfbase --collect-submodules reportlab.lib `
             --hidden-import PIL._tkinter_finder --hidden-import PIL.ImageWin `
-            --add-data "epix_logo.png;." `
+            --add-data "epix_logo.png;." --add-data "ikonlar;ikonlar" --version-file surum.txt `
             --add-binary "7z\7z.exe;7z" --add-binary "7z\7z.dll;7z" --add-data "7z\License.txt;7z" `
             belge_goruntuleyici.py 2>&1 | Tee-Object kayit\pyinstaller_onedir.log | Select-Object -Last 40
           if (-not (Test-Path dist\BelgeGoruntuleyici\BelgeGoruntuleyici.exe)) { throw "exe oluşmadı" }
@@ -87,7 +89,7 @@ jobs:
             --collect-all pypdfium2 --collect-all pypdfium2_raw `
             --collect-data reportlab --collect-submodules reportlab.pdfbase --collect-submodules reportlab.lib `
             --hidden-import PIL._tkinter_finder --hidden-import PIL.ImageWin `
-            --add-data "epix_logo.png;." `
+            --add-data "epix_logo.png;." --add-data "ikonlar;ikonlar" --version-file surum.txt `
             --add-binary "7z\7z.exe;7z" --add-binary "7z\7z.dll;7z" --add-data "7z\License.txt;7z" `
             belge_goruntuleyici.py 2>&1 | Tee-Object kayit\pyinstaller_onefile.log | Select-Object -Last 40
           if (-not (Test-Path dist1\BelgeGoruntuleyici.exe)) { throw "tek exe oluşmadı" }
@@ -193,9 +195,20 @@ jobs:
           ".udf: $udf" | Tee-Object -Append kayit\sagtik.log
           if ($komut -notlike "*BelgeGoruntuleyici.exe*--yazdir*%1*") { $hata++ }
           if ($metin -ne 'Belge Görüntüleyici ile yazdır') { $hata++ }
-          if ($udf -ne 'BelgeGoruntuleyici.Belge') { $hata++ }
+          if ($udf -ne 'BelgeGoruntuleyici.UDF') { $hata++ }
+          # Her tür kendi ProgID'si ve var olan bir .ico dosyasıyla kayıtlı olmalı
+          foreach ($tur in @(@{uz='.pdf'; p='PDF'}, @{uz='.rar'; p='RAR'}, @{uz='.zip'; p='ZIP'}, @{uz='.tif'; p='TIF'}, @{uz='.jpg'; p='JPG'})) {
+            $ikon = (Get-ItemProperty -Path "HKCU:\Software\Classes\BelgeGoruntuleyici.$($tur.p)\DefaultIcon" -ErrorAction SilentlyContinue).'(default)'
+            $owp = (Get-Item -Path "HKCU:\Software\Classes\$($tur.uz)\OpenWithProgids" -ErrorAction SilentlyContinue).Property
+            $var = ($ikon -and (Test-Path $ikon))
+            "$($tur.uz): ikon=$ikon var=$var openwith=$($owp -join ',')" | Tee-Object -Append kayit\sagtik.log
+            if (-not $var -or ($owp -notcontains "BelgeGoruntuleyici.$($tur.p)") -or ($owp -contains 'BelgeGoruntuleyici.Belge')) { $hata++ }
+          }
+          $surum = (Get-Item $exe).VersionInfo
+          "exe sürüm bilgisi: $($surum.FileDescription) $($surum.ProductVersion) $($surum.CompanyName)" | Tee-Object -Append kayit\sagtik.log
+          if ($surum.FileDescription -ne 'Belge Görüntüleyici') { $hata++ }
           Start-Process -FilePath $exe -ArgumentList @('--ilisklendirmeyi-kaldir', '--sessiz') -Wait
-          $kalan = Test-Path 'HKCU:\Software\Classes\SystemFileAssociations\.pdf\shell\BelgeGoruntuleyici.Yazdir'
+          $kalan = (Test-Path 'HKCU:\Software\Classes\SystemFileAssociations\.pdf\shell\BelgeGoruntuleyici.Yazdir') -or (Test-Path 'HKCU:\Software\Classes\BelgeGoruntuleyici.PDF') -or (Test-Path "$env:LOCALAPPDATA\BelgeGoruntuleyici\ikonlar")
           "kaldırıldıktan sonra kalan: $kalan" | Tee-Object -Append kayit\sagtik.log
           if ($kalan) { $hata++ }
           # Explorer'ın her dosya için ayrı başlattığı kopyaları taklit et: ilk açılan hepsini toplamalı

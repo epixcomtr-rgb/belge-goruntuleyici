@@ -1349,12 +1349,19 @@ def ilisklendirme_modu(argv):
     sessiz = "--sessiz" in argv
     try:
         if argv[0] == "--ilisklendir":
-            kayit.ilisklendir()
+            eski = kayit.ilisklendir()
             mesaj = ("Tamam.\n\n• UDF ve TIFF dosyaları çift tıklayınca Belge Görüntüleyici ile açılır.\n"
                      "• PDF, resim ve ZIP/RAR dosyalarında: sağ tık → Birlikte aç → Belge Görüntüleyici.\n"
-                     "• Bir ya da birden çok dosya seçip sağ tık → “%s”.\n\n"
+                     "• Bir ya da birden çok dosya seçip sağ tık → “%s”.\n"
+                     "• Her dosya türünün kendi ikonu var: sol alt köşede PDF, RAR, ZIP, TIF… etiketi.\n\n"
                      "Windows 11'de sağ tık menüsünde “Daha fazla seçenek göster”e basın (ya da Shift+F10).\n"
                      "Programın klasörünü taşırsanız ilisklendir.bat'ı yeniden çalıştırın." % kayit.FIIL_METNI)
+            if eski:
+                turler = ", ".join(sorted({uz.lstrip(".").upper() for uz in eski}))
+                mesaj += ("\n\nBu türlerin varsayılanı eski sürümde seçilmiş: %s\n"
+                          "İkonlarının türe göre değişmesi için her biri için bir kez: o türden bir dosyaya sağ tık → "
+                          "Birlikte aç → Başka bir uygulama seç → Belge Görüntüleyici → "
+                          "“Her zaman bu uygulamayı kullan”. (Windows bu seçimi programların değiştirmesine izin vermiyor.)" % turler)
         else:
             kayit.kaldir()
             mesaj = "İlişkilendirme ve sağ tık menüsü kaldırıldı."
