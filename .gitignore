@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+build/
+dist/
+dist1/
+*.spec
+venv/
+.venv/
+test_dosyalari/
+kontrol_raporu.txt
+selftest_raporu.txt
+ikon.ico
+*.zip
