@@ -25,6 +25,11 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
 - **Bulun (Ctrl+F):** PDF ve UDF içinde metin arayın. Sonuçlar sayfada sarıyla, seçili olan turuncuyla
   işaretlenir; Enter / F3 sonraki, Shift+Enter / Shift+F3 önceki. Büyük/küçük harf duyarsız aramada
   I, ı, İ, i aynı sayılır ("asliye" "ASLİYE"yi bulur). Taranmış resimlerde (TIFF, JPG) metin olmadığı için arama yapılamaz.
+- **Metni tanıyın — OCR (Ctrl+T):** taranmış PDF, TIFF, JPG… herhangi bir açık belgenin geçerli sayfasını,
+  tüm sayfalarını ya da bir aralığını Türkçe + İngilizce tanıyın. İnternet gerekmez; tanıma bilgisayarınızda,
+  programla gelen Tesseract ile yapılır. Metni düzenleyip panoya kopyalayın, `.txt` olarak kaydedin ya da
+  **aranabilir PDF** olarak kaydedin. Tanınan sayfalarda Ctrl+F ile arama da çalışır. Kırpılan bir alanın
+  metnini de tanıyabilirsiniz ("Kırp" → "Metni tanı (OCR)").
 - **Ekran görüntüsü (Ctrl+G):** belgenin pencerede görünen kısmını görüntü olarak alır; kaydedin ya da
   panoya kopyalayıp Word, WhatsApp ya da e-postaya yapıştırın.
 - **Yazdırın, önizleyerek:** yazıcı, kopya, **tüm sayfalar / geçerli sayfa / "1-3, 5"**,
@@ -43,7 +48,7 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
   klasör açılır. Arşivdeki "../" gibi yollar temizlenir: hiçbir dosya seçtiğiniz klasörün dışına yazılmaz.
   Listede sağ tıkla da çıkarabilirsiniz; tek dosyayı başka adla kaydetmek için "Seçileni kaydet…".
 
-Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+F` bul, `Ctrl+K` kırp, `Ctrl+G` ekran görüntüsü, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
+Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+F` bul, `Ctrl+T` OCR, `Ctrl+K` kırp, `Ctrl+G` ekran görüntüsü, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
 `Ctrl+0` genişliğe sığdır, `Ctrl+R` döndür, `PgUp`/`PgDn` sayfa, `F11` tam ekran.
 
 ## Sağ tık → yazdır (birden çok dosya)
@@ -87,9 +92,11 @@ BelgeGoruntuleyici.exe --check klasor [--sifre X]  klasördeki belgeleri dener, 
 RAR ve 7z dosyalarını okumak için programla birlikte 7-Zip (7z.exe, 7z.dll) gelir.
 7-Zip, Igor Pavlov'un GNU LGPL ve unRAR kısıtlı lisanslı yazılımıdır; ayrıntı `7-Zip-lisansi.txt`.
 unRAR kodu yalnızca RAR açmak için kullanılır, RAR oluşturmak için kullanılamaz.
+Metin tanıma için Tesseract OCR 5 (Apache 2.0 lisansı, `Tesseract-lisansi.txt`) ve tessdata Türkçe /
+İngilizce modelleri gelir.
 
 ## Geliştirici notları
 
-Python 3.12, tkinter, Pillow (libtiff), pypdfium2, reportlab, 7-Zip (RAR/7z). Derleme PyInstaller ile
+Python 3.12, tkinter, Pillow (libtiff), pypdfium2, reportlab, 7-Zip (RAR/7z), Tesseract (OCR). Derleme PyInstaller ile
 GitHub Actions'ta (`.github/workflows/build.yml`) yapılır; elle derlemek için `build.bat`.
 Kaynak dosyalardan birini değiştirdiyseniz `checksums.txt`'yi yeniden üretin.

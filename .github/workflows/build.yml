@@ -11,7 +11,7 @@ permissions:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
-  SURUM: "1.7.0"
+  SURUM: "1.8.0"
 
 jobs:
   derle:
@@ -37,7 +37,7 @@ jobs:
         id: kur
         run: |
           python -m pip install --upgrade pip 2>&1 | Out-Null
-          pip install -r requirements.txt "pyinstaller==6.16.0" 2>&1 | Tee-Object kayit\kur.log
+          pip install -r requirements.txt "pyinstaller==6.16.0" "pefile==2024.8.26" 2>&1 | Tee-Object kayit\kur.log
           if ($LASTEXITCODE -ne 0) { throw "pip başarısız" }
           pip freeze | Tee-Object kayit\freeze.log
 
@@ -67,6 +67,14 @@ jobs:
           Copy-Item "$kaynak\7z.exe", "$kaynak\7z.dll", "$kaynak\License.txt" 7z\
           & .\7z\7z.exe i | Select-Object -First 3 | Tee-Object kayit\7zip_surum.log
 
+      - name: Tesseract OCR bileşenini hazırla
+        id: tesseract
+        run: |
+          python tesseract_hazirla.py "$PWD\7z\7z.exe" tesseract 2>&1 | Tee-Object kayit\tesseract.log
+          if ($LASTEXITCODE -ne 0) { throw "tesseract hazırlanamadı" }
+          & .\tesseract\tesseract.exe --version 2>&1 | Select-Object -First 2 | Tee-Object -Append kayit\tesseract.log
+          & .\tesseract\tesseract.exe --list-langs --tessdata-dir tesseract\tessdata 2>&1 | Tee-Object -Append kayit\tesseract.log
+
       - name: PyInstaller (klasör)
         id: onedir
         run: |
@@ -77,6 +85,7 @@ jobs:
             --hidden-import PIL._tkinter_finder --hidden-import PIL.ImageWin `
             --add-data "epix_logo.png;." --add-data "ikonlar;ikonlar" --version-file surum.txt `
             --add-binary "7z\7z.exe;7z" --add-binary "7z\7z.dll;7z" --add-data "7z\License.txt;7z" `
+            --add-data "tesseract;tesseract" `
             belge_goruntuleyici.py 2>&1 | Tee-Object kayit\pyinstaller_onedir.log | Select-Object -Last 40
           if (-not (Test-Path dist\BelgeGoruntuleyici\BelgeGoruntuleyici.exe)) { throw "exe oluşmadı" }
 
@@ -91,6 +100,7 @@ jobs:
             --hidden-import PIL._tkinter_finder --hidden-import PIL.ImageWin `
             --add-data "epix_logo.png;." --add-data "ikonlar;ikonlar" --version-file surum.txt `
             --add-binary "7z\7z.exe;7z" --add-binary "7z\7z.dll;7z" --add-data "7z\License.txt;7z" `
+            --add-data "tesseract;tesseract" `
             belge_goruntuleyici.py 2>&1 | Tee-Object kayit\pyinstaller_onefile.log | Select-Object -Last 40
           if (-not (Test-Path dist1\BelgeGoruntuleyici.exe)) { throw "tek exe oluşmadı" }
 
@@ -126,6 +136,21 @@ jobs:
 
             $p = Start-Process -FilePath $t.exe -ArgumentList @('--pdf', "$PWD\test_dosyalari\udf_dilekce.udf", "$is\udf.pdf") -WorkingDirectory $is -Wait -PassThru
             if (-not (Test-Path "$is\udf.pdf")) { "[$($t.ad)] --pdf çıktı yok"; $hata++ } else { "[$($t.ad)] --pdf tamam ($((Get-Item "$is\udf.pdf").Length) bayt)" }
+          }
+          # OCR komut satırı: taranmış PDF'ten metin ve aranabilir PDF
+          foreach ($t in @(@{ad='klasor'; exe="$PWD\dist\BelgeGoruntuleyici\BelgeGoruntuleyici.exe"}, @{ad='tek'; exe="$PWD\dist1\BelgeGoruntuleyici.exe"})) {
+            $is = "$PWD\sina_$($t.ad)"
+            $p = Start-Process -FilePath $t.exe -ArgumentList @('--ocr', "`"$PWD\test_dosyalari\ocr_taranmis.pdf`"", '--cikti', "`"$is\ocr.txt`"", '--pdf', "`"$is\ocr.pdf`"") -WorkingDirectory $is -Wait -PassThru
+            if (Test-Path "$is\ocr_hata.txt") { Copy-Item "$is\ocr_hata.txt" "kayit\ocr_hata_$($t.ad).txt" }
+            if (-not (Test-Path "$is\ocr.txt")) { "[$($t.ad)] OCR metni yok"; $hata++; continue }
+            $metin = Get-Content "$is\ocr.txt" -Encoding utf8 -Raw
+            "[$($t.ad)] OCR metni:`n$metin" | Tee-Object -Append kayit\ocr.log
+            $beklenen = Get-Content test_dosyalari\ocr_beklenen.txt -Encoding utf8 | Where-Object { $_ }
+            $bulunan = @($beklenen | Where-Object { $metin.Contains($_) }).Count
+            "[$($t.ad)] OCR: $bulunan / $($beklenen.Count) kelime" | Tee-Object -Append kayit\ocr.log
+            if ($bulunan -lt [math]::Ceiling(0.75 * $beklenen.Count)) { $hata++ }
+            $pdfmetin = python -c "import pypdfium2,sys; print(pypdfium2.PdfDocument(sys.argv[1])[0].get_textpage().get_text_range())" "$is\ocr.pdf"
+            if ("$pdfmetin" -notmatch 'Tebligat') { "[$($t.ad)] aranabilir PDF'te metin yok"; $hata++ }
           }
           $tmp = Join-Path $env:TEMP 'BelgeGoruntuleyici-hata.txt'
           if (Test-Path $tmp) { Copy-Item $tmp kayit\beklenmeyen_hata.txt }
@@ -256,6 +281,7 @@ jobs:
           Copy-Item ilisklendir.bat, ilisklendirmeyi_kaldir.bat $p
           Copy-Item README.md "$p\BENIOKU.md"
           Copy-Item 7z\License.txt "$p\7-Zip-lisansi.txt"
+          if (Test-Path tesseract\LICENSE-Tesseract.txt) { Copy-Item tesseract\LICENSE-Tesseract.txt "$p\Tesseract-lisansi.txt" }
           Compress-Archive -Path $p -DestinationPath cikti\BelgeGoruntuleyici-portable.zip -CompressionLevel Optimal
           $t = "paket1\BelgeGoruntuleyici"
           New-Item -ItemType Directory -Force $t | Out-Null
@@ -263,6 +289,7 @@ jobs:
           Copy-Item ilisklendir.bat, ilisklendirmeyi_kaldir.bat $t
           Copy-Item README.md "$t\BENIOKU.md"
           Copy-Item 7z\License.txt "$t\7-Zip-lisansi.txt"
+          if (Test-Path tesseract\LICENSE-Tesseract.txt) { Copy-Item tesseract\LICENSE-Tesseract.txt "$t\Tesseract-lisansi.txt" }
           Compress-Archive -Path $t -DestinationPath cikti\BelgeGoruntuleyici-tek-exe.zip -CompressionLevel Optimal
           Get-ChildItem cikti | ForEach-Object { "{0}  {1}  {2}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Length, $_.Name } | Tee-Object kayit\sha256.txt
 
@@ -299,6 +326,7 @@ jobs:
           $r.Add("| pyinstaller klasör | ${{ steps.onedir.outcome }} |")
           $r.Add("| pyinstaller tek exe | ${{ steps.onefile.outcome }} |")
           $r.Add("| 7-Zip bileşeni | ${{ steps.yedizip.outcome }} |")
+          $r.Add("| Tesseract OCR | ${{ steps.tesseract.outcome }} |")
           $r.Add("| exe sınama | ${{ steps.sina.outcome }} |")
           $r.Add("| doğrudan yazdırma | ${{ steps.yazdir.outcome }} |")
           $r.Add("| sağ tık / toplama | ${{ steps.sagtik.outcome }} |")

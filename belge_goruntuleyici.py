@@ -12,6 +12,7 @@ Kullanım:
   BelgeGoruntuleyici.exe --yazdir <dosyalar…>          (sağ tık: önizlemeli yazdırma penceresi)
   BelgeGoruntuleyici.exe --ilisklendir | --ilisklendirmeyi-kaldir [--sessiz]
   BelgeGoruntuleyici.exe --duzen-test <yazıcı|PDF> <kâğıt başına> <çıktı> <dosyalar…> -> duzen_raporu.txt
+  BelgeGoruntuleyici.exe --ocr <dosya> [--dil tur+eng] [--cikti metin.txt] [--pdf aranabilir.pdf] [--sayfa 1-3]
 """
 import os
 import sys
@@ -25,6 +26,7 @@ import baski
 import belgeler
 import cikar
 import goruntu_araclari as araclar
+import ocr
 import yazici
 
 KUYRUK = os.path.join(tempfile.gettempdir(), "BelgeGoruntuleyici", "yazdir_kuyrugu")
@@ -36,6 +38,8 @@ BOSLUK = 14           # sayfalar arası boşluk (piksel)
 ZOOM_ADIMLARI = [0.10, 0.25, 0.33, 0.50, 0.67, 0.75, 0.90, 1.00, 1.10, 1.25, 1.50,
                  1.75, 2.00, 2.50, 3.00, 4.00, 5.00, 6.00, 8.00]
 ZEMIN = "#5b6270"
+SIGDIR_GENISLIK = "Genişliğe sığdır"
+SIGDIR_SAYFA = "Sayfaya sığdır"
 
 
 def kaynak_yolu(ad):
@@ -150,6 +154,8 @@ class Uygulama:
         menu.add_separator()
         menu.add_command(label="Alan kırp…", accelerator="Ctrl+K", command=lambda: self.kirp_modu_degistir(True))
         menu.add_command(label="Ekran görüntüsü al…", accelerator="Ctrl+G", command=self.ekran_goruntusu)
+        menu.add_separator()
+        menu.add_command(label="Metni tanı (OCR)…", accelerator="Ctrl+T", command=self.ocr_ac)
         menu_d["menu"] = menu
         menu_d.pack(side="left", padx=2)
         self.dugmeler["kaydet"] = menu_d
@@ -168,18 +174,18 @@ class Uygulama:
         dugme("−", self.uzaklastir, anahtar="eksi", gen=3)
         self.zoom_degiskeni = tk.StringVar(value="100%")
         kutu = ttk.Combobox(cubuk, textvariable=self.zoom_degiskeni, width=7, justify="center",
-                            values=["%d%%" % round(z * 100) for z in ZOOM_ADIMLARI])
+                            values=[SIGDIR_GENISLIK, SIGDIR_SAYFA] + ["%d%%" % round(z * 100) for z in ZOOM_ADIMLARI])
+        kutu.configure(width=10)
         kutu.pack(side="left", padx=2)
         kutu.bind("<<ComboboxSelected>>", self._zoom_girildi)
         kutu.bind("<Return>", self._zoom_girildi)
         dugme("+", self.yakinlastir, anahtar="arti", gen=3)
-        dugme("Genişlik", lambda: self.sigdir("genislik"), anahtar="sg")
-        dugme("Tam sayfa", lambda: self.sigdir("sayfa"), anahtar="ss")
         ayirac()
         dugme("⟲", lambda: self.dondur(-90), anahtar="sol", gen=3)
         dugme("⟳", lambda: self.dondur(90), anahtar="sag", gen=3)
         ayirac()
         dugme("Bul", self.bul_ac, anahtar="bul", gen=5)
+        dugme("OCR", self.ocr_ac, anahtar="ocr", gen=5)
         dugme("Kırp", self.kirp_modu_degistir, anahtar="kirp", gen=5)
         dugme("Ekran görüntüsü", self.ekran_goruntusu, anahtar="ekran")
 
@@ -256,6 +262,7 @@ class Uygulama:
         k.bind_all("<Escape>", lambda e: self._esc())
         k.bind_all("<Control-k>", lambda e: self.kirp_modu_degistir())
         k.bind_all("<Control-f>", lambda e: self.bul_ac())
+        k.bind_all("<Control-t>", lambda e: self.ocr_ac())
         k.bind_all("<F3>", lambda e: self.bul_sonraki())
         k.bind_all("<Shift-F3>", lambda e: self.bul_onceki())
         k.bind_all("<Control-g>", lambda e: self.ekran_goruntusu())
@@ -1360,7 +1367,7 @@ class Uygulama:
         self.bul_girisi.focus_set()
         self.bul_girisi.select_range(0, "end")
         if not arama.aranabilir_mi(self.belge):
-            self.bul_bilgi.configure(text="Bu belgede aranabilir metin yok (taranmış resim).", foreground="#b00020")
+            self.bul_bilgi.configure(text="Bu belgede aranabilir metin yok (taranmış belge). Önce OCR ile metni tanıtın.", foreground="#b00020")
 
     def bul_kapat(self):
         if getattr(self, "_bul_gorunur", False):
@@ -1389,7 +1396,7 @@ class Uygulama:
         sorgu = self.bul_degiskeni.get()
         if not arama.aranabilir_mi(self.belge):
             self._arama = None
-            self.bul_bilgi.configure(text="Bu belgede aranabilir metin yok (taranmış resim).", foreground="#b00020")
+            self.bul_bilgi.configure(text="Bu belgede aranabilir metin yok (taranmış belge). Önce OCR ile metni tanıtın.", foreground="#b00020")
             return
         if not sorgu.strip():
             self._arama = None
@@ -1435,7 +1442,7 @@ class Uygulama:
         elif n:
             metin, renk = "%d / %d" % (self._arama_no + 1, n), "#0f766e"
         elif not a.metin_var:
-            metin, renk = "Bu belgede aranabilir metin yok (taranmış resim).", "#b00020"
+            metin, renk = "Bu belgede aranabilir metin yok (taranmış belge). Önce OCR ile metni tanıtın.", "#b00020"
         else:
             metin, renk = "Bulunamadı.", "#b00020"
         self.bul_bilgi.configure(text=metin, foreground=renk)
@@ -1517,6 +1524,13 @@ class Uygulama:
                     else:
                         t.create_rectangle(x0, y0, x1, y1, fill="#ffd400", stipple="gray50", outline="#e0b000",
                                            tags="vurgu")
+
+    # ------------------------------------------------------------------ OCR
+    def ocr_ac(self, goruntu=None, baslik=None):
+        """Metin tanıma penceresi: açık belgenin sayfaları ya da verilen (kırpılmış) görüntü."""
+        if not self.belge:
+            return None
+        return ocr.OcrPenceresi(self, goruntu=goruntu, baslik=baslik)
 
     # ------------------------------------------------------------------ hakkımızda
     def hakkimizda(self):
@@ -1770,6 +1784,8 @@ class Uygulama:
             self.durum.configure(text="Kaydedildi: %s (%d × %d)" % (yol, boyut[0], boyut[1]))
 
         ttk.Button(dugmeler, text="Kaydet…", command=kaydet).pack(side="left")
+        ttk.Button(dugmeler, text="Metni tanı (OCR)",
+                   command=lambda: self.ocr_ac(goruntu=im, baslik="Metin tanıma — %s" % alt_baslik)).pack(side="left", padx=(6, 0))
         pano = ttk.Button(dugmeler, text="Panoya kopyala", command=panoya)
         pano.pack(side="left", padx=6)
         if sys.platform != "win32":
@@ -1815,6 +1831,10 @@ class Uygulama:
                 return self.zoom_ayarla(z)
 
     def _zoom_girildi(self, _olay=None):
+        if self.zoom_degiskeni.get() in (SIGDIR_GENISLIK, SIGDIR_SAYFA):
+            self.sigdir("genislik" if self.zoom_degiskeni.get() == SIGDIR_GENISLIK else "sayfa")
+            self.tuval.focus_set()
+            return
         metin = self.zoom_degiskeni.get().replace("%", "").replace(",", ".").strip()
         try:
             self.zoom_ayarla(float(metin) / 100.0)
@@ -1994,6 +2014,42 @@ def duzen_testi(argv):
         f.write("\n".join(rapor) + "\n")
     belgeler._yaz("\n".join(rapor))
     return kod
+
+
+def _ocr_sina(uyg, yol, gecici):
+    """Taranmış sayfada OCR: anahtar kelimelerin en az %75'i tanınmalı; sonra Ctrl+F bulmalı,
+    vurgu sayfanın içinde olmalı; aranabilir PDF'te metin olmalı."""
+    with open(os.path.join(os.path.dirname(yol), "ocr_beklenen.txt"), encoding="utf-8") as f:
+        beklenen = [k.strip() for k in f if k.strip()]
+    im, olcek = ocr.sayfa_goruntusu(uyg.belge, 0)
+    sonuc = ocr.esli_tani(im, olcek, "tur+eng", pdf=True)
+    bulunan = [k for k in beklenen if k in sonuc.metin]
+    if len(bulunan) < 0.75 * len(beklenen):
+        raise RuntimeError("OCR zayıf: %d/%d kelime (%s) — metin: %r" % (len(bulunan), len(beklenen),
+                                                                       ", ".join(set(beklenen) - set(bulunan)), sonuc.metin[:200]))
+    ocr.belgeye_isle(uyg.belge, 0, sonuc)
+    uyg.bul_ac()
+    uyg.bul_degiskeni.set("tebligat")
+    uyg.aramayi_baslat(senkron=True)
+    uyg.kok.update()
+    a = uyg._arama
+    if not a or not a.sonuclar:
+        raise RuntimeError("OCR sonrası arama bulamadı")
+    px, py, pg, ph = uyg.yerlesim[0]
+    ol = uyg.zoom * uyg.ekran_dpi / 72.0
+    kut = [uyg._kutuyu_ekrana(0, k, ol) for k in a.kutular(uyg._arama_no, ol)]
+    if not kut or not all(px <= k[0] and k[2] <= px + pg and py <= k[1] and k[3] <= py + ph for k in kut):
+        raise RuntimeError("OCR vurgusu sayfanın dışında: %s" % kut)
+    uyg.bul_kapat()
+    hedef = os.path.join(gecici, os.path.basename(yol) + "-aranabilir.pdf")
+    ocr.pdfleri_birlestir([sonuc.pdf], hedef)
+    b = belgeler.ac(hedef)
+    try:
+        if "Tebligat" not in b.metin(0) and "tebligat" not in b.metin(0).lower():
+            raise RuntimeError("aranabilir PDF'te metin yok")
+    finally:
+        b.kapat()
+    uyg._ocr_ozet = "%d/%d kelime, güven %%%d" % (len(bulunan), len(beklenen), round(sonuc.guven or 0))
 
 
 def _arsiv_beklenen(yol):
@@ -2191,6 +2247,8 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt", sifre=None):
                 if "metin yok" not in uyg.bul_bilgi.cget("text"):
                     raise RuntimeError("bul: resimde 'metin yok' denmedi")
             uyg.bul_kapat()
+            if ad.startswith("ocr_") and ocr.tesseract_yolu():
+                _ocr_sina(uyg, yol, gecici)
             ekran = uyg.ekran_goruntusu(goster=False)
             if ekran is None or ekran.size != (uyg.tuval.winfo_width(), uyg.tuval.winfo_height()):
                 raise RuntimeError("ekran görüntüsü boyutu tutmuyor")
@@ -2201,7 +2259,8 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt", sifre=None):
                 uyg._pano_sinandi = True
             if uyg.hatalar:
                 raise RuntimeError("; ".join(uyg.hatalar))
-            satirlar.append("TAMAM  %-34s %-5s %3d sayfa  %5.2f sn" % (ad, uyg.belge.tur, n, time.time() - bas))
+            satirlar.append("TAMAM  %-34s %-5s %3d sayfa  %5.2f sn%s" % (ad, uyg.belge.tur, n, time.time() - bas,
+                                                                    ("  OCR: " + uyg.__dict__.pop("_ocr_ozet")) if getattr(uyg, "_ocr_ozet", None) else ""))
         except Exception as e:
             hatalar += 1
             satirlar.append("HATA   %-34s %s" % (ad, e))
@@ -2319,6 +2378,14 @@ def main(argv=None):
         return ilisklendirme_modu(argv)
     if argv and argv[0] == "--duzen-test":
         return duzen_testi(argv[1:])
+    if argv and argv[0] == "--ocr":
+        try:
+            return ocr.metin_tanima_cli(argv[1:])
+        except Exception as e:
+            belgeler._yaz("HATA: %s" % e)
+            with open("ocr_hata.txt", "w", encoding="utf-8") as f:
+                f.write(traceback.format_exc())
+            return 1
     yazdirilacak = None
     if argv and argv[0] == "--yazdir":
         yazdirilacak = [os.path.abspath(a) for a in argv[1:] if not a.startswith("--")]

@@ -20,7 +20,7 @@ import udf_okuyucu
 
 Image.MAX_IMAGE_PIXELS = 600_000_000
 
-SURUM = "1.7.0"
+SURUM = "1.8.0"
 
 UZANTILAR = {
     ".pdf": "PDF", ".udf": "UDF",
@@ -83,6 +83,39 @@ class Belge:
     def pdf_baytlari(self):
         raise NotImplementedError
 
+    # ---- OCR ile tanınan metin (taranmış sayfalarda arama için; bkz. ocr.belgeye_isle)
+    def _ocr_metni(self, i):
+        sonuc = getattr(self, "_ocr", {}).get(i)
+        if sonuc is None:
+            return None
+        onbellek = self.__dict__.setdefault("_ocr_onbellek", {})
+        if i not in onbellek:
+            onbellek[i] = sonuc.arama_metni()
+        return onbellek[i]
+
+    def metin(self, i):
+        o = self._ocr_metni(i)
+        return o[0] if o else ""
+
+    def metin_kutulari(self, i, bas, adet, olcek):
+        """OCR kelime kutularından: goruntu(i, olcek) görüntüsündeki dikdörtgenler (satır satır)."""
+        o = self._ocr_metni(i)
+        if not o:
+            return []
+        oran = olcek / float(self._ocr[i].olcek)
+        kutular = []
+        for k in o[1][bas:bas + adet]:
+            if k is None:
+                continue
+            r = [k[0] * oran, k[1] * oran, k[2] * oran, k[3] * oran]
+            if kutular and abs(kutular[-1][1] - r[1]) <= 4 and abs(kutular[-1][3] - r[3]) <= 4 \
+                    and r[0] - kutular[-1][2] < (r[3] - r[1]) * 1.5:
+                son = kutular[-1]
+                kutular[-1] = [min(son[0], r[0]), min(son[1], r[1]), max(son[2], r[2]), max(son[3], r[3])]
+            else:
+                kutular.append(r)
+        return [tuple(int(round(v)) for v in k) for k in kutular]
+
     def kapat(self):
         pass
 
@@ -137,7 +170,16 @@ class PdfBelge(Belge):
         return im
 
     # ---- metin (arama için)
+    def _pdf_metni_bos(self, i):
+        return not self._pdf_metni(i).strip()
+
     def metin(self, i):
+        """PDF'in kendi metni; sayfa taranmışsa (metin yoksa) ve OCR yapıldıysa OCR metni."""
+        if self._pdf_metni_bos(i) and self._ocr_metni(i):
+            return Belge.metin(self, i)
+        return self._pdf_metni(i)
+
+    def _pdf_metni(self, i):
         """Sayfanın metni; dizin k, PDFium'un k numaralı karakteridir (vurgu konumu için birebir)."""
         if not hasattr(self, "_metinler"):
             self._metinler = {}
@@ -158,6 +200,8 @@ class PdfBelge(Belge):
 
     def metin_kutulari(self, i, bas, adet, olcek):
         """[bas, bas+adet) karakterlerinin, goruntu(i, olcek) görüntüsündeki dikdörtgenleri (satır satır)."""
+        if self._pdf_metni_bos(i) and self._ocr_metni(i):
+            return Belge.metin_kutulari(self, i, bas, adet, olcek)
         import ctypes
         g, y = self.sayfa_boyutu(i)
         W, H = max(1, int(round(g * olcek))), max(1, int(round(y * olcek)))

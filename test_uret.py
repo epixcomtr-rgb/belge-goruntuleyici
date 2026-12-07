@@ -299,6 +299,37 @@ def arsivleri_uret(klasor):
     return beklenen
 
 
+OCR_SATIRLAR = ["T.C. ANTALYA 3. ASLİYE HUKUK MAHKEMESİ", "Davacı: Çağrı Şükrü Öztürk",
+                "Konu: Tebligat ve ödeme emri itirazı", "Dilekçe tarihi: 07.12.2026"]
+OCR_KELIMELER = ["ANTALYA", "ASLİYE", "MAHKEMESİ", "Davacı", "Çağrı", "Şükrü", "Öztürk", "Tebligat",
+                 "ödeme", "itirazı", "Dilekçe", "07.12.2026"]
+
+
+def _yazi_tipi(boy):
+    adaylar = [os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", "arial.ttf"),
+               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+               "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"]
+    for a in adaylar:
+        if os.path.isfile(a):
+            return ImageFont.truetype(a, boy)
+    return ImageFont.load_default(size=boy)
+
+
+def ocr_sayfasi(s):
+    """300 dpi A5 boyutunda, Türkçe karakterli 4 satırlık 'taranmış' sayfa."""
+    im = Image.new("L", (1748, 1240), 255)
+    d = ImageDraw.Draw(im)
+    font = _yazi_tipi(58)
+    for k, satir in enumerate(OCR_SATIRLAR):
+        d.text((120, 160 + k * 150), satir, fill=0, font=font)
+    im.save(s.yol("ocr_turkce.png"), dpi=(300, 300))
+    s.iyi("ocr_turkce.png", 1)
+    im.save(s.yol("ocr_taranmis.pdf"), "PDF", resolution=300)
+    s.iyi("ocr_taranmis.pdf", 1)
+    with open(s.yol("ocr_beklenen.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(OCR_KELIMELER) + "\n")
+
+
 def uret(klasor):
     os.makedirs(klasor, exist_ok=True)
     for n in os.listdir(klasor):
@@ -393,6 +424,9 @@ def uret(klasor):
             ad, n = satir.split()[:2]
             shutil.copyfile(os.path.join(ek, ad), s.yol(ad))
             s.iyi(ad, int(n))
+
+    # ---------------- OCR: metin katmanı olmayan "taranmış" sayfa (resim + yalnız resimden PDF)
+    ocr_sayfasi(s)
 
     # ---------------- Bilerek bozuk (5 dosya)
     with open(s.yol("bozuk_kesik.pdf"), "wb") as f:
