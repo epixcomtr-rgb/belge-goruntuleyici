@@ -204,6 +204,18 @@ jobs:
             "$($tur.uz): ikon=$ikon var=$var openwith=$($owp -join ',')" | Tee-Object -Append kayit\sagtik.log
             if (-not $var -or ($owp -notcontains "BelgeGoruntuleyici.$($tur.p)") -or ($owp -contains 'BelgeGoruntuleyici.Belge')) { $hata++ }
           }
+          # Windows bir .udf dosyası için gerçekten tür ikonunu mu veriyor? (Explorer'ın kullandığı API)
+          Add-Type -AssemblyName System.Drawing
+          $ornek = "$PWD\test_dosyalari\udf_dilekce.udf"
+          $ic = [System.Drawing.Icon]::ExtractAssociatedIcon($ornek)
+          $bmp = $ic.ToBitmap()
+          $bmp.Save("$PWD\kayit_udf_ikon.png")
+          $bulundu = 0
+          for ($x = 0; $x -lt [int]($bmp.Width / 2); $x++) { for ($y = [int]($bmp.Height / 2); $y -lt $bmp.Height; $y++) {
+            $c = $bmp.GetPixel($x, $y)
+            if ([math]::Abs($c.R - 31) -lt 30 -and [math]::Abs($c.G - 78) -lt 30 -and [math]::Abs($c.B - 121) -lt 30 -and $c.A -gt 200) { $bulundu++ } } }
+          "udf ikonu ($($bmp.Width)px): sol altta UDF rengi $bulundu piksel" | Tee-Object -Append kayit\sagtik.log
+          if ($bulundu -lt 10) { $hata++ }
           $surum = (Get-Item $exe).VersionInfo
           "exe sürüm bilgisi: $($surum.FileDescription) $($surum.ProductVersion) $($surum.CompanyName)" | Tee-Object -Append kayit\sagtik.log
           if ($surum.FileDescription -ne 'Belge Görüntüleyici') { $hata++ }
@@ -226,6 +238,13 @@ jobs:
           $liste | Tee-Object -Append kayit\sagtik.log
           if ($liste.Count -ne 4) { $hata++ }
           if ($hata -ne 0) { throw "$hata sağ tık sınaması başarısız" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ikon-sinamasi
+          path: kayit_*.png
+          if-no-files-found: ignore
 
       - name: Zip'leri hazırla
         id: zip
