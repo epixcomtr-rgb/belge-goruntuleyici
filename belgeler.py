@@ -20,7 +20,7 @@ import udf_okuyucu
 
 Image.MAX_IMAGE_PIXELS = 600_000_000
 
-SURUM = "1.0.0"
+SURUM = "1.0.1"
 
 UZANTILAR = {
     ".pdf": "PDF", ".udf": "UDF",
@@ -66,6 +66,7 @@ class Belge:
     def __init__(self, yol):
         self.yol = yol
         self.ad = os.path.basename(yol) if yol else "belge"
+        self.uyari = None
 
     def sayfa_sayisi(self):
         raise NotImplementedError
@@ -213,20 +214,41 @@ class ResimBelge(Belge):
     def __init__(self, yol, tur="Resim"):
         super().__init__(yol)
         self.tur = tur
+        self.uyari = None
         try:
             self.im = Image.open(yol)
-            self._n = getattr(self.im, "n_frames", 1) or 1
+            # Sayfaları tek tek oku. n_frames kullanılmıyor: bazı tarayıcı/faks
+            # TIFF'lerinin sonunda boyutsuz ya da bozuk bir sayfa kaydı (IFD) olur,
+            # n_frames bunu görünce bütün dosyayı reddeder.
             self._boyutlar = []
-            for i in range(self._n):
-                self.im.seek(i)
+            i = 0
+            while i < 100000:
+                if i:
+                    try:
+                        self.im.seek(i)
+                    except EOFError:
+                        break
+                    except Exception as e:
+                        self.uyari = ("Dosyanın %d. sayfası okunamadı (%s). Önceki %d sayfa gösteriliyor."
+                                      % (i + 1, e, i))
+                        break
                 g, y = self.im.size
                 if g <= 0 or y <= 0:
-                    raise BelgeHatasi("Sayfa %d boyutu geçersiz." % (i + 1))
+                    if i == 0:
+                        raise BelgeHatasi("Sayfa 1 boyutu geçersiz.")
+                    self.uyari = "Dosyanın %d. sayfası boş. Önceki %d sayfa gösteriliyor." % (i + 1, i)
+                    break
                 dx, dy = _cozunurluk(self.im)
                 if i == 0 and self._yon() in (5, 6, 7, 8):
                     g, y = y, g
                     dx, dy = dy, dx
                 self._boyutlar.append((g * 72.0 / dx, y * 72.0 / dy, dx, dy))
+                i += 1
+            self._n = len(self._boyutlar)
+            if self.uyari:
+                # Hatalı kayıttan sonra Pillow'un iç durumu güvenilmez: baştan aç
+                self.im.close()
+                self.im = Image.open(yol)
             self.im.seek(0)
         except BelgeHatasi:
             self.kapat()
@@ -408,6 +430,8 @@ def kontrol(klasor, sifre=None, rapor_yolu=None, olcek=0.25):
                     raise BelgeHatasi("Sayfa %d boş çizildi." % (i + 1))
             sayfa += n
             satirlar.append("TAMAM  %-34s %-5s %3d sayfa  %5.2f sn" % (ad, b.tur, n, time.time() - bas))
+            if b.uyari:
+                satirlar.append("       uyarı: %s" % b.uyari)
         except Exception as e:
             hata += 1
             satirlar.append("HATA   %-34s %s" % (ad, str(e).replace("\n", " ")[:200]))

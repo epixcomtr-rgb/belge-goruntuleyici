@@ -11,6 +11,7 @@ import base64
 import io
 import os
 import random
+import struct
 import sys
 import zipfile
 from xml.sax.saxutils import escape
@@ -147,6 +148,31 @@ def _udf(s, ad, xml, sayfa):
     s.iyi(ad, sayfa)
 
 
+def _tiff_son_kayit_bozuk(s, ad, sayfa):
+    """Sonuna genişlik/yükseklik etiketi olmayan bir sayfa kaydı (IFD) eklenmiş TIFF.
+    Bazı tarayıcı/faks programları böyle dosya üretir; sağlam sayfalar açılmalı."""
+    kareler = [_sayfa_resmi((600, 800), "1", i + 1, sayfa, ad) for i in range(sayfa)]
+    b = io.BytesIO()
+    kareler[0].save(b, "TIFF", save_all=True, append_images=kareler[1:], compression="group4", dpi=(200, 200))
+    v = bytearray(b.getvalue())
+    off = struct.unpack_from("<I", v, 4)[0]
+    while True:
+        n = struct.unpack_from("<H", v, off)[0]
+        p = off + 2 + n * 12
+        sonraki = struct.unpack_from("<I", v, p)[0]
+        if sonraki == 0:
+            break
+        off = sonraki
+    if len(v) % 2:
+        v += b"\0"
+    yeni = len(v)
+    v += struct.pack("<H", 1) + struct.pack("<HHII", 259, 3, 1, 1) + struct.pack("<I", 0)
+    struct.pack_into("<I", v, p, yeni)
+    with open(s.yol(ad), "wb") as f:
+        f.write(v)
+    s.iyi(ad, sayfa)
+
+
 def uret(klasor):
     os.makedirs(klasor, exist_ok=True)
     for n in os.listdir(klasor):
@@ -190,7 +216,7 @@ def uret(klasor):
         z.writestr("sign.sgn", b"\x30\x82\x01\x00" + bytes(rnd.randrange(256) for _ in range(256)))
     s.iyi("udf_imzali.udf", 1)
 
-    # ---------------- TIFF (9 dosya)
+    # ---------------- TIFF (10 dosya)
     _tiff(s, "tiff_g4.tif", 4, "1", "group4", dpi=(200, 200))
     _tiff(s, "tiff_g3_faks.tif", 3, "1", "group3", boyut=(1728, 1100), dpi=(204, 98))
     _tiff(s, "tiff_lzw.tif", 3, "RGB", "tiff_lzw")
@@ -200,6 +226,7 @@ def uret(klasor):
     _tiff(s, "tiff_sikistirmasiz.tiff", 1, "L", None)
     _tiff(s, "tiff_cmyk.tif", 1, "CMYK", "tiff_lzw")
     _tiff(s, "tiff_g4_uzun.tif", 20, "1", "group4", boyut=(400, 560), dpi=(100, 100))
+    _tiff_son_kayit_bozuk(s, "tiff_son_kayit_bozuk.tif", 2)
 
     # ---------------- Resimler (14 dosya)
     foto = _sayfa_resmi((1200, 800), "RGB", 1, 1, "foto")

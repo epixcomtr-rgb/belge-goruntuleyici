@@ -257,6 +257,9 @@ class Uygulama:
         self.tuval.xview_moveto(0)
         self._gorunenleri_ciz()
         self._durumu_guncelle()
+        if self.belge.uyari and not sessiz:
+            self.kok.after(50, lambda u=self.belge.uyari: messagebox.showwarning(
+                PROGRAM, "Belgenin bir kısmı okunamadı.\n\n%s" % u, parent=self.kok))
         return True
 
     def _hedef_sor(self, baslik, uzanti, turler, ek=""):
