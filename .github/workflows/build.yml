@@ -11,7 +11,7 @@ permissions:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
-  SURUM: "1.0.1"
+  SURUM: "1.0.2"
 
 jobs:
   derle:

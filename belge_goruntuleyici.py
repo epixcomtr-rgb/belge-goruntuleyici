@@ -467,6 +467,9 @@ class Uygulama:
                 self.tuval.delete(self.cizilen[i][1])
             kimlik = self.tuval.create_image(x, y, image=foto, anchor="nw")
             self.cizilen[i] = (foto, kimlik, anahtar)
+        if self.belge.uyari != getattr(self, "_son_uyari", None):
+            self._son_uyari = self.belge.uyari
+            self._durumu_guncelle()
 
     # ------------------------------------------------------------------ gezinme
     def gecerli_sayfa(self):
@@ -595,9 +598,10 @@ class Uygulama:
             self.sayfa_degiskeni.set(str(i + 1))
         self.toplam_etiketi.configure(text="/ %d" % n)
         g, y = self.belge.sayfa_boyutu(i)
-        self.durum.configure(text="%s  ·  %s  ·  %d sayfa  ·  sayfa %d: %.0f × %.0f mm  ·  %%%d%s" % (
+        self.durum.configure(text="%s  ·  %s  ·  %d sayfa  ·  sayfa %d: %.0f × %.0f mm  ·  %%%d%s%s" % (
             self.belge.ad, self.belge.tur, n, i + 1, g * 25.4 / 72, y * 25.4 / 72,
-            round(self.zoom * 100), ("  ·  döndürme %d°" % self.donus) if self.donus else ""))
+            round(self.zoom * 100), ("  ·  döndürme %d°" % self.donus) if self.donus else "",
+            ("  ·  ⚠ %s" % self.belge.uyari) if self.belge.uyari else ""))
 
 
 # ---------------------------------------------------------------------- kendi kendini sınama

@@ -255,6 +255,19 @@ def uret(klasor):
     s.iyi("resim_anim.webp", 2)
     seffaf.save(s.yol("resim_seffaf.webp"), "WEBP", lossless=True); s.iyi("resim_seffaf.webp", 1)
 
+    # ---------------- Sabit TIFF örnekleri (test_ek/, ek_uret.py ile üretildi)
+    # Faks bit sırası, 2D G3, döşemeli TIFF, tahmincili LZW/Deflate, YCbCr JPEG ve
+    # bozuk/eksik sayfa kaydı olan dosyalar. Bozuk kayıtlı olanlarda sağlam sayfalar açılmalı.
+    import shutil
+    ek = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_ek")
+    with open(os.path.join(ek, "beklenen.txt"), encoding="utf-8") as f:
+        for satir in f:
+            if not satir.strip() or satir.startswith("#"):
+                continue
+            ad, n = satir.split()[:2]
+            shutil.copyfile(os.path.join(ek, ad), s.yol(ad))
+            s.iyi(ad, int(n))
+
     # ---------------- Bilerek bozuk (5 dosya)
     with open(s.yol("bozuk_kesik.pdf"), "wb") as f:
         f.write(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R")

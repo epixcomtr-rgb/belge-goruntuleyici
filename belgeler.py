@@ -11,7 +11,7 @@ import sys
 import time
 import traceback
 
-from PIL import Image, ImageOps, ImageSequence  # noqa: F401  (ImageSequence PyInstaller için)
+from PIL import Image, ImageFile, ImageOps, ImageSequence  # noqa: F401  (ImageSequence PyInstaller için)
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
@@ -20,7 +20,7 @@ import udf_okuyucu
 
 Image.MAX_IMAGE_PIXELS = 600_000_000
 
-SURUM = "1.0.1"
+SURUM = "1.0.2"
 
 UZANTILAR = {
     ".pdf": "PDF", ".udf": "UDF",
@@ -211,42 +211,63 @@ def _gorunur_kip(im):
 class ResimBelge(Belge):
     """TIFF (çok sayfalı, CCITT G3/G4, LZW…), JPEG, PNG, BMP, GIF, WebP."""
 
+    # Art arda bu kadar sayfa kaydı okunamazsa dosyanın geri kalanı bozuk sayılır
+    ART_ARDA_BOZUK = 3
+
     def __init__(self, yol, tur="Resim"):
         super().__init__(yol)
         self.tur = tur
-        self.uyari = None
+        self._uyarilar = []
         try:
             self.im = Image.open(yol)
-            # Sayfaları tek tek oku. n_frames kullanılmıyor: bazı tarayıcı/faks
-            # TIFF'lerinin sonunda boyutsuz ya da bozuk bir sayfa kaydı (IFD) olur,
-            # n_frames bunu görünce bütün dosyayı reddeder.
+            # Sayfalar tek tek okunur; n_frames kullanılmaz. Taranmış evrak ve faks
+            # TIFF'lerinde sık görülen bozukluklar: dosyanın sonu eksik olur ve son kayıt
+            # dosyanın dışını gösterir, ya da araya boyutsuz bir kayıt (IFD) girer.
+            # n_frames bunlardan birini görünce bütün dosyayı reddeder ("Missing
+            # dimensions"); burada okunamayan kayıt atlanır, sağlam sayfalar gösterilir.
             self._boyutlar = []
-            i = 0
-            while i < 100000:
-                if i:
+            self._kare_no = []        # sayfa sırası -> dosyadaki kayıt sırası
+            atlanan = []
+            art_arda = 0
+            k = 0
+            while k < 100000:
+                if k:
                     try:
-                        self.im.seek(i)
+                        self.im.seek(k)
                     except EOFError:
                         break
                     except Exception as e:
-                        self.uyari = ("Dosyanın %d. sayfası okunamadı (%s). Önceki %d sayfa gösteriliyor."
-                                      % (i + 1, e, i))
-                        break
+                        atlanan.append((k, str(e)))
+                        art_arda += 1
+                        if art_arda >= self.ART_ARDA_BOZUK:
+                            break
+                        k += 1
+                        continue
                 g, y = self.im.size
                 if g <= 0 or y <= 0:
-                    if i == 0:
+                    if k == 0:
                         raise BelgeHatasi("Sayfa 1 boyutu geçersiz.")
-                    self.uyari = "Dosyanın %d. sayfası boş. Önceki %d sayfa gösteriliyor." % (i + 1, i)
-                    break
+                    atlanan.append((k, "boyut geçersiz"))
+                    art_arda += 1
+                    if art_arda >= self.ART_ARDA_BOZUK:
+                        break
+                    k += 1
+                    continue
+                art_arda = 0
                 dx, dy = _cozunurluk(self.im)
-                if i == 0 and self._yon() in (5, 6, 7, 8):
+                if k == 0 and self._yon() in (5, 6, 7, 8):
                     g, y = y, g
                     dx, dy = dy, dx
                 self._boyutlar.append((g * 72.0 / dx, y * 72.0 / dy, dx, dy))
-                i += 1
+                self._kare_no.append(k)
+                k += 1
             self._n = len(self._boyutlar)
-            if self.uyari:
-                # Hatalı kayıttan sonra Pillow'un iç durumu güvenilmez: baştan aç
+            if atlanan:
+                ilk_hata = atlanan[0][1]
+                self._uyarilar.append(
+                    "Dosyada okunamayan %d sayfa kaydı atlandı (%s). Okunabilen %d sayfa gösteriliyor. "
+                    "Dosya eksik inmiş ya da bozuk olabilir." % (len(atlanan), ilk_hata, self._n))
+                # Hatalı kayıttan sonra Pillow'un iç durumuna güvenme: baştan aç
                 self.im.close()
                 self.im = Image.open(yol)
             self.im.seek(0)
@@ -257,6 +278,15 @@ class ResimBelge(Belge):
             self.kapat()
             raise BelgeHatasi("Resim açılamadı: %s" % e)
         self._onbellek = (None, None)
+
+    @property
+    def uyari(self):
+        return " ".join(self._uyarilar) or None
+
+    @uyari.setter
+    def uyari(self, deger):
+        # Belge.__init__ varsayılanı; ResimBelge uyarıları _uyarilar'da tutar
+        pass
 
     def _yon(self):
         try:
@@ -271,16 +301,37 @@ class ResimBelge(Belge):
         g, y, _dx, _dy = self._boyutlar[i]
         return g, y
 
+    def _oku(self, k):
+        self.im.seek(k)
+        kare = self.im.copy()
+        kare.load()
+        return kare
+
     def _kare(self, i):
         if self._onbellek[0] == i:
             return self._onbellek[1]
+        k = self._kare_no[i]
         try:
-            self.im.seek(i)
-            kare = self.im.copy()
-            kare.load()
+            kare = self._oku(k)
+        except OSError as e:
+            if "truncated" not in str(e).lower():
+                raise BelgeHatasi("Sayfa %d okunamadı: %s" % (i + 1, e))
+            # Resim verisi yarıda kesilmiş: okunabilen kısmı göster
+            try:
+                self.im.close()
+                self.im = Image.open(self.yol)
+                ImageFile.LOAD_TRUNCATED_IMAGES = True
+                kare = self._oku(k)
+            except Exception as e2:
+                raise BelgeHatasi("Sayfa %d okunamadı: %s" % (i + 1, e2))
+            finally:
+                ImageFile.LOAD_TRUNCATED_IMAGES = False
+            not_ = "%d. sayfanın verisi eksik; okunabilen kısmı gösteriliyor." % (i + 1)
+            if not_ not in self._uyarilar:
+                self._uyarilar.append(not_)
         except Exception as e:
             raise BelgeHatasi("Sayfa %d okunamadı: %s" % (i + 1, e))
-        if i == 0:
+        if k == 0:
             kare = ImageOps.exif_transpose(kare)
         kare = _gorunur_kip(kare)
         self._onbellek = (i, kare)

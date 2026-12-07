@@ -1,0 +1,13 @@
+# dosya sayfa [uyarı]
+ek_faks_g3_2d_fill2.tif 3 
+ek_faks_g3_1d_fill2.tif 3 
+ek_faks_g4_fill2.tif 3 
+ek_doseme_g4.tif 3 
+ek_doseme_lzw_tahminci.tif 2 
+ek_lzw_tahminci.tif 2 
+ek_deflate_tahminci.tif 2 
+ek_jpeg_ycbcr.tif 2 
+ek_tek_serit_g4.tif 3 
+ek_ara_kayit_bozuk.tif 2 uyarı
+ek_kayit_dosya_disinda.tif 2 uyarı
+ek_yarim_veri.tif 1 uyarı
