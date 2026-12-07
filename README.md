@@ -17,7 +17,13 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
 - Sayfalar alt alta akar; fare tekerleğiyle gezinin, `Ctrl` + tekerlekle yakınlaştırın.
 - Genişliğe ya da tam sayfaya sığdırın, sayfaları 90° döndürün.
 - Her belgeyi **PDF olarak kaydedin**. UDF'ler yazı olarak kalır, aranabilir ve net basılır.
-- Açık sayfayı PNG, JPG ya da TIFF olarak kaydedin.
+- Açık sayfayı PNG, JPG ya da TIFF olarak kaydedin ("Kaydet ▾" menüsü).
+- **Kırpın (Ctrl+K):** sayfanın üzerinde fareyle bir alan çizin; o alan yüksek kalitede kesilir
+  (resimlerde asıl çözünürlüğünde, PDF ve UDF'de 300 dpi). Farklı kaydedin (PNG, JPG, TIFF, BMP, PDF),
+  panoya kopyalayın ya da tek sayfalı bir resimse **asıl dosyanın üzerine kaydedin** (biçimi korunur:
+  JPEG yine JPEG, 1 bit faks TIFF yine G4). Esc kırpmadan çıkar.
+- **Ekran görüntüsü (Ctrl+G):** belgenin pencerede görünen kısmını görüntü olarak alır; kaydedin ya da
+  panoya kopyalayıp Word, WhatsApp ya da e-postaya yapıştırın.
 - **Yazdırın, önizleyerek:** yazıcı, kopya, **tüm sayfalar / geçerli sayfa / "1-3, 5"**,
   **kâğıt başına 1, 2 (yan yana), 4 (2×2), 6 ya da 9 sayfa**, kâğıt yönü (otomatik / dikey / yatay),
   sığdır ya da kâğıdı doldur, kenar boşluğu, çerçeve. Bütün sayfaları ⟲ ⟳ ile döndürün ya da
@@ -29,7 +35,7 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
   Kutuya tıklayarak ya da Boşluk tuşuyla işaret kaldırılır; "Tümü" / "Hiçbiri" düğmeleri de var.
 - Arşivdeki görüntülenemeyen dosyaları "Seçileni kaydet…" ile bilgisayara çıkarın.
 
-Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
+Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+K` kırp, `Ctrl+G` ekran görüntüsü, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
 `Ctrl+0` genişliğe sığdır, `Ctrl+R` döndür, `PgUp`/`PgDn` sayfa, `F11` tam ekran.
 
 ## Sağ tık → yazdır (birden çok dosya)

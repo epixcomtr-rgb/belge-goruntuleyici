@@ -22,6 +22,7 @@ import traceback
 import arsiv
 import baski
 import belgeler
+import goruntu_araclari as araclar
 import yazici
 
 KUYRUK = os.path.join(tempfile.gettempdir(), "BelgeGoruntuleyici", "yazdir_kuyrugu")
@@ -38,6 +39,11 @@ ZEMIN = "#5b6270"
 def kaynak_yolu(ad):
     taban = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(taban, ad)
+
+
+def Image_LANCZOS():
+    from PIL import Image
+    return Image.LANCZOS
 
 
 def dpi_farkindaligi():
@@ -86,6 +92,9 @@ class Uygulama:
         self._baski_arsivleri = []      # sağ tık yazdırmada açılan arşivler
         self._toplanan = []
         self._toplama_bitti = True
+        self._kirp_modu = False
+        self._secim_bas = None          # kırpma seçiminin başladığı tuval noktası
+        self._secim_sayfa = None
 
         kok.title(PROGRAM)
         kok.geometry("%dx%d" % (int(1220 * min(self.olcek, 1.25)), int(820 * min(self.olcek, 1.25))))
@@ -131,8 +140,16 @@ class Uygulama:
             ttk.Separator(cubuk, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
 
         dugme("Aç…", self.dosya_ac, gen=5)
-        dugme("PDF kaydet", self.pdf_kaydet, anahtar="pdf")
-        dugme("Resim kaydet", self.sayfa_kaydet, anahtar="resim")
+        menu_d = ttk.Menubutton(cubuk, text="Kaydet ▾", style="Arac.TButton", width=9)
+        menu = tk.Menu(menu_d, tearoff=False)
+        menu.add_command(label="PDF olarak kaydet…", accelerator="Ctrl+S", command=self.pdf_kaydet)
+        menu.add_command(label="Sayfayı resim olarak kaydet…", command=self.sayfa_kaydet)
+        menu.add_separator()
+        menu.add_command(label="Alan kırp…", accelerator="Ctrl+K", command=lambda: self.kirp_modu_degistir(True))
+        menu.add_command(label="Ekran görüntüsü al…", accelerator="Ctrl+G", command=self.ekran_goruntusu)
+        menu_d["menu"] = menu
+        menu_d.pack(side="left", padx=2)
+        self.dugmeler["kaydet"] = menu_d
         dugme("Yazdır", self.yazdir, anahtar="yazdir")
         ayirac()
         dugme("◀", self.onceki_sayfa, anahtar="onceki", gen=3)
@@ -158,6 +175,9 @@ class Uygulama:
         ayirac()
         dugme("⟲", lambda: self.dondur(-90), anahtar="sol", gen=3)
         dugme("⟳", lambda: self.dondur(90), anahtar="sag", gen=3)
+        ayirac()
+        dugme("Kırp", self.kirp_modu_degistir, anahtar="kirp", gen=5)
+        dugme("Ekran görüntüsü", self.ekran_goruntusu, anahtar="ekran")
 
     def _tuval(self):
         tk, ttk = self.tk, self.ttk
@@ -177,6 +197,7 @@ class Uygulama:
         self.tuval.bind("<Configure>", self._boyut_degisti)
         self.tuval.bind("<ButtonPress-1>", self._surukle_basla)
         self.tuval.bind("<B1-Motion>", self._surukle)
+        self.tuval.bind("<ButtonRelease-1>", self._secim_bitti)
         self.tuval.bind("<MouseWheel>", self._tekerlek)
         self.tuval.bind("<Shift-MouseWheel>", self._tekerlek_yatay)
         self.tuval.bind("<Control-MouseWheel>", self._tekerlek_zoom)
@@ -224,7 +245,9 @@ class Uygulama:
         k.bind_all("<Left>", lambda e: self._odak_disinda(e, lambda: self.tuval.xview_scroll(-2, "units")))
         k.bind_all("<Right>", lambda e: self._odak_disinda(e, lambda: self.tuval.xview_scroll(2, "units")))
         k.bind_all("<F11>", lambda e: self._tam_ekran())
-        k.bind_all("<Escape>", lambda e: self.kok.attributes("-fullscreen", False))
+        k.bind_all("<Escape>", lambda e: self._esc())
+        k.bind_all("<Control-k>", lambda e: self.kirp_modu_degistir())
+        k.bind_all("<Control-g>", lambda e: self.ekran_goruntusu())
 
     def _odak_disinda(self, olay, islem):
         w = olay.widget
@@ -298,6 +321,8 @@ class Uygulama:
                 self.agac.selection_remove(self.agac.selection())
         self.donus = 0
         self.sigdirma = "genislik"
+        if self._kirp_modu:
+            self.kirp_modu_degistir(False)
         self.kok.title("%s — %s" % (gorunen_ad or self.belge.ad, PROGRAM))
         self.tuval.delete("all")
         self.cizilen.clear()
@@ -1209,11 +1234,230 @@ class Uygulama:
 
     def _surukle_basla(self, olay):
         self.tuval.focus_set()
+        if self._kirp_modu:
+            return self._secim_basla(olay)
         self.tuval.scan_mark(olay.x, olay.y)
 
     def _surukle(self, olay):
+        if self._kirp_modu:
+            return self._secim_surukle(olay)
         self.tuval.scan_dragto(olay.x, olay.y, gain=1)
         self._kaydirma_sonrasi()
+
+    # ------------------------------------------------------------------ kırp ve ekran görüntüsü
+    def _esc(self):
+        if self._kirp_modu:
+            self.kirp_modu_degistir(False)
+        else:
+            self.kok.attributes("-fullscreen", False)
+
+    def kirp_modu_degistir(self, ac=None):
+        if not self.belge:
+            return
+        self._kirp_modu = (not self._kirp_modu) if ac is None else bool(ac)
+        self.tuval.delete("secim")
+        self._secim_bas = None
+        self.tuval.configure(cursor="crosshair" if self._kirp_modu else "")
+        self.dugmeler["kirp"].state(["pressed"] if self._kirp_modu else ["!pressed"])
+        if self._kirp_modu:
+            self.durum.configure(text="Kırp: sayfa üzerinde kesmek istediğiniz alanı fareyle çizin. Vazgeçmek için Esc.")
+        else:
+            self._durumu_guncelle()
+
+    def _tuval_noktasi(self, olay):
+        return self.tuval.canvasx(olay.x), self.tuval.canvasy(olay.y)
+
+    def _sayfa_bul(self, x, y):
+        for i, (px, py, g, h) in enumerate(self.yerlesim):
+            if px <= x <= px + g and py <= y <= py + h:
+                return i
+        return None
+
+    def _secim_basla(self, olay):
+        x, y = self._tuval_noktasi(olay)
+        i = self._sayfa_bul(x, y)
+        self.tuval.delete("secim")
+        if i is None:
+            self._secim_bas = None
+            return
+        self._secim_bas, self._secim_sayfa = (x, y), i
+
+    def _secim_surukle(self, olay):
+        if not self._secim_bas:
+            return
+        x0, y0 = self._secim_bas
+        x1, y1 = self._tuval_noktasi(olay)
+        px, py, g, h = self.yerlesim[self._secim_sayfa]
+        # Seçim başladığı sayfanın dışına taşmasın
+        x1, y1 = min(max(x1, px), px + g), min(max(y1, py), py + h)
+        self.tuval.delete("secim")
+        self.tuval.create_rectangle(x0, y0, x1, y1, outline="#e2ff5e", width=3, tags="secim")
+        self.tuval.create_rectangle(x0, y0, x1, y1, outline="#0f766e", width=1, dash=(5, 3), tags="secim")
+        kesir = araclar.kesirli_secim((x0, y0, x1, y1), (px, py, g, h))
+        if kesir:
+            olcek = araclar.dogal_olcek(self.belge, self._secim_sayfa)
+            gy = self.belge.sayfa_boyutu(self._secim_sayfa)
+            gg, yy = (gy[1], gy[0]) if self.donus in (90, 270) else gy
+            metin = "%d × %d piksel" % ((kesir[2] - kesir[0]) * gg * olcek, (kesir[3] - kesir[1]) * yy * olcek)
+            tx, ty = max(x0, x1), max(y0, y1) + 4
+            self.tuval.create_rectangle(tx - 8 - 7 * len(metin), ty, tx, ty + 20, fill="#0e2a31", outline="", tags="secim")
+            self.tuval.create_text(tx - 4, ty + 10, text=metin, fill="#e2ff5e", anchor="e", tags="secim",
+                                   font=("Segoe UI", 9))
+        self._secim_son = (x1, y1)
+
+    def _secim_bitti(self, olay):
+        if not self._kirp_modu or not self._secim_bas:
+            return
+        self._secim_surukle(olay)
+        x0, y0 = self._secim_bas
+        x1, y1 = self._secim_son
+        self._secim_bas = None
+        self.kirp_uygula((x0, y0, x1, y1), self._secim_sayfa)
+
+    def kirp_uygula(self, secim, sayfa, goster=True):
+        """Tuval koordinatındaki seçimi keser. Dönüş: (görüntü, kesir) ya da None."""
+        from tkinter import messagebox
+        kesir = araclar.kesirli_secim(secim, self.yerlesim[sayfa])
+        if not kesir:
+            self.tuval.delete("secim")
+            self.durum.configure(text="Seçim çok küçük. Biraz daha büyük bir alan çizin.")
+            return None
+        try:
+            self.kok.configure(cursor="watch")
+            self.kok.update_idletasks()
+            im = araclar.kirp(self.belge, sayfa, kesir, self.donus)
+        except Exception as e:
+            messagebox.showerror(PROGRAM, "Alan kesilemedi.\n\n%s" % e, parent=self.kok)
+            return None
+        finally:
+            self.kok.configure(cursor="crosshair" if self._kirp_modu else "")
+        if goster:
+            yerine = None
+            uz = os.path.splitext(self.belge.yol)[1].lower()
+            if (not self._belge_arsivden and getattr(self.belge, "tur", "") in ("TIFF", "Resim")
+                    and self.belge.sayfa_sayisi() == 1 and uz in araclar.YERINE_KAYDEDILEBILIR):
+                yerine = (self.belge.yol, kesir, self.donus)
+            self.sonuc_penceresi(im, "Kırpılan alan", "%s · sayfa %d" % (self.belge.ad, sayfa + 1),
+                                 "-kirpilmis", yerine=yerine)
+        return im, kesir
+
+    def asil_dosyaya_kaydet(self, yol, kesir, donus=0):
+        """Açık resmi kırpılmış hâliyle kendi dosyasının üzerine kaydeder ve yeniden açar."""
+        yeni, bicim, bilgi = araclar.asil_resimden_kirp(yol, kesir, donus)
+        if self.belge is not None:
+            self.belge.kapat()          # Windows'ta açık dosyanın üzerine yazılamaz
+            self.belge = None
+        try:
+            araclar.yerine_kaydet(yol, yeni, bicim, bilgi)
+        finally:
+            if self._kirp_modu:
+                self._kirp_modu = False
+                self.tuval.configure(cursor="")
+                self.dugmeler["kirp"].state(["!pressed"])
+            self.yukle(yol, sessiz=True)
+        return yeni.size
+
+    def ekran_goruntusu(self, goster=True):
+        from tkinter import messagebox
+        if not self.belge:
+            return None
+        try:
+            self.tuval.delete("secim")
+            im = araclar.gorunen_alan(self)
+        except Exception as e:
+            messagebox.showerror(PROGRAM, "Ekran görüntüsü alınamadı.\n\n%s" % e, parent=self.kok)
+            return None
+        if goster:
+            self.sonuc_penceresi(im, "Ekran görüntüsü", "%s · görünen alan" % self.belge.ad, "-ekran")
+        return im
+
+    def sonuc_penceresi(self, im, baslik, alt_baslik, ek, yerine=None):
+        """Kırpma ya da ekran görüntüsü sonucu: önizleme + Kaydet / Panoya kopyala / Asıl dosyaya kaydet."""
+        tk, ttk = self.tk, self.ttk
+        from PIL import ImageTk
+        from tkinter import filedialog, messagebox
+        p = tk.Toplevel(self.kok)
+        p.withdraw()
+        p.title(baslik)
+        p.transient(self.kok)
+        p.resizable(False, False)
+        govde = ttk.Frame(p, padding=12)
+        govde.pack(fill="both", expand=True)
+        ttk.Label(govde, text=alt_baslik, font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        dpi = im.info.get("dpi", (96, 96))[0]
+        ttk.Label(govde, text="%d × %d piksel%s" % (im.width, im.height, ("  ·  %d dpi" % round(dpi)) if dpi else ""),
+                  foreground="#666").pack(anchor="w", pady=(0, 8))
+        azami = (int(560 * self.olcek), int(420 * self.olcek))
+        on = im.copy()
+        on.thumbnail(azami, Image_LANCZOS())
+        foto = ImageTk.PhotoImage(on.convert("RGB"))
+        etiket = tk.Label(govde, image=foto, background="#5b6270", padx=10, pady=10)
+        etiket.image = foto
+        etiket.pack()
+        bilgi = ttk.Label(govde, text="", foreground="#0f766e")
+        bilgi.pack(anchor="w", pady=(8, 0))
+        dugmeler = ttk.Frame(govde)
+        dugmeler.pack(fill="x", pady=(8, 0))
+        taban = os.path.splitext(self.belge.ad)[0] + ek
+
+        def kaydet():
+            hedef = filedialog.asksaveasfilename(parent=p, title="Farklı kaydet", defaultextension=".png",
+                                                 initialdir=self._son_klasor, initialfile=taban + ".png",
+                                                 filetypes=araclar.KAYIT_TURLERI)
+            if not hedef:
+                return
+            if not self._belge_arsivden and os.path.abspath(hedef) == os.path.abspath(self.belge.yol):
+                messagebox.showwarning(PROGRAM, "Açık dosyanın üzerine yazmak için “Asıl dosyanın üzerine kaydet”i kullanın.",
+                                       parent=p)
+                return
+            try:
+                araclar.kaydet(im, hedef)
+                bilgi.configure(text="Kaydedildi: %s" % hedef, foreground="#0f766e")
+                self.durum.configure(text="Kaydedildi: %s" % hedef)
+            except Exception as e:
+                messagebox.showerror(PROGRAM, "Kaydedilemedi.\n\n%s" % e, parent=p)
+
+        def panoya():
+            try:
+                araclar.panoya_kopyala(im)
+                bilgi.configure(text="Panoya kopyalandı. Word, WhatsApp ya da e-postaya Ctrl+V ile yapıştırabilirsiniz.",
+                                foreground="#0f766e")
+            except Exception as e:
+                bilgi.configure(text=str(e), foreground="#b00020")
+
+        def yerine_kaydet():
+            yol, kesir, donus = yerine
+            if not messagebox.askyesno(PROGRAM, "“%s” kırpılmış hâliyle değiştirilecek.\n\nBu işlem geri alınamaz. Devam edilsin mi?"
+                                       % os.path.basename(yol), icon="warning", parent=p):
+                return
+            try:
+                boyut = self.asil_dosyaya_kaydet(yol, kesir, donus)
+            except Exception as e:
+                messagebox.showerror(PROGRAM, "Dosya kaydedilemedi.\n\n%s" % e, parent=p)
+                return
+            p.destroy()
+            self.durum.configure(text="Kaydedildi: %s (%d × %d)" % (yol, boyut[0], boyut[1]))
+
+        ttk.Button(dugmeler, text="Kaydet…", command=kaydet).pack(side="left")
+        pano = ttk.Button(dugmeler, text="Panoya kopyala", command=panoya)
+        pano.pack(side="left", padx=6)
+        if sys.platform != "win32":
+            pano.state(["disabled"])
+        if yerine:
+            ttk.Button(dugmeler, text="Asıl dosyanın üzerine kaydet", command=yerine_kaydet).pack(side="left")
+        ttk.Button(dugmeler, text="Kapat", command=p.destroy).pack(side="right")
+        p.bind("<Escape>", lambda e: p.destroy())
+        p.bind("<Control-c>", lambda e: panoya())
+        p.bind("<Control-s>", lambda e: kaydet())
+        # Ana pencerenin ortasında aç
+        p.update_idletasks()
+        x = self.kok.winfo_rootx() + (self.kok.winfo_width() - p.winfo_reqwidth()) // 2
+        y = self.kok.winfo_rooty() + (self.kok.winfo_height() - p.winfo_reqheight()) // 3
+        p.geometry("+%d+%d" % (max(0, x), max(0, y)))
+        p.deiconify()
+        p.focus_set()
+        self._sonuc_penceresi = p
+        return p
 
     def _kaydirma_sonrasi(self):
         self._durumu_guncelle()
@@ -1535,6 +1779,25 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt", sifre=None):
                 raise RuntimeError("PDF'e çevirince sayfa sayısı değişti: %d -> %d" % (n, m))
             png = os.path.join(gecici, os.path.splitext(ad)[0] + ".png")
             belgeler.sayfa_resmi_kaydet(uyg.belge, 0, png, dpi=100)
+            # Kırp: ilk sayfanın ortasındaki alan; sonuç kaydedilip yeniden açılabilmeli
+            x, y, g, h = uyg.yerlesim[0]
+            sonuc = uyg.kirp_uygula((x + g * 0.3, y + h * 0.3, x + g * 0.7, y + h * 0.6), 0, goster=False)
+            if not sonuc or sonuc[0].width < 2 or sonuc[0].height < 2:
+                raise RuntimeError("kırpma sonuç vermedi")
+            kirpik = os.path.join(gecici, os.path.splitext(ad)[0] + "-kirp.png")
+            araclar.kaydet(sonuc[0], kirpik)
+            from PIL import Image as _I
+            with _I.open(kirpik) as _k:
+                if _k.size != sonuc[0].size:
+                    raise RuntimeError("kırpılan dosya farklı boyutta kaydedildi")
+            ekran = uyg.ekran_goruntusu(goster=False)
+            if ekran is None or ekran.size != (uyg.tuval.winfo_width(), uyg.tuval.winfo_height()):
+                raise RuntimeError("ekran görüntüsü boyutu tutmuyor")
+            if sys.platform == "win32" and not getattr(uyg, "_pano_sinandi", False):
+                araclar.panoya_kopyala(sonuc[0])
+                if not araclar.panoda_resim_var_mi():
+                    raise RuntimeError("panoya kopyalanan resim panoda yok")
+                uyg._pano_sinandi = True
             if uyg.hatalar:
                 raise RuntimeError("; ".join(uyg.hatalar))
             satirlar.append("TAMAM  %-34s %-5s %3d sayfa  %5.2f sn" % (ad, uyg.belge.tur, n, time.time() - bas))
@@ -1542,6 +1805,32 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt", sifre=None):
             hatalar += 1
             satirlar.append("HATA   %-34s %s" % (ad, e))
             satirlar.append("       " + traceback.format_exc().strip().replace("\n", "\n       "))
+    # Asıl dosyanın üzerine kaydet: açık dosya (Windows kilidi) ile JPEG ve 1 bit G4 TIFF
+    import shutil
+    from PIL import Image as _I
+    for kaynak in [d for d in dosyalar if os.path.basename(d) in ("resim_foto.jpg", "tiff_sikistirmasiz.tiff", "resim_1bit.bmp", "resim_seffaf.png")]:
+        ad = "yerine_" + os.path.basename(kaynak)
+        try:
+            kopya = os.path.join(gecici, ad)
+            shutil.copyfile(kaynak, kopya)
+            with _I.open(kopya) as k0:
+                once = (k0.format, k0.mode, k0.size, k0.info.get("compression"))
+            if not uyg.yukle(kopya, sessiz=True):
+                raise RuntimeError("açılamadı")
+            if uyg.belge.sayfa_sayisi() != 1:
+                satirlar.append("ATLANDI %-34s çok sayfalı (yerine kaydet yalnız tek sayfada)" % ad)
+                continue
+            boyut = uyg.asil_dosyaya_kaydet(kopya, (0.0, 0.0, 0.5, 1.0))
+            with _I.open(kopya) as k1:
+                sonra = (k1.format, k1.mode, k1.size, k1.info.get("compression"))
+            if sonra[0] != once[0] or sonra[1] != once[1] or sonra[2] != boyut or abs(sonra[2][0] - once[2][0] / 2) > 1:
+                raise RuntimeError("önce %s, sonra %s" % (once, sonra))
+            if uyg.belge is None or uyg.belge.sayfa_sayisi() != 1:
+                raise RuntimeError("kaydettikten sonra yeniden açılmadı")
+            satirlar.append("TAMAM  %-34s yerine kaydet %s -> %s" % (ad, once[2], sonra[2]))
+        except Exception as e:
+            hatalar += 1
+            satirlar.append("HATA   %-34s yerine kaydet: %s" % (ad, e))
     satirlar += ["", "Dosya: %d" % len(dosyalar), "HATALAR: %d" % hatalar]
     with open(rapor, "w", encoding="utf-8") as f:
         f.write("\n".join(satirlar) + "\n")
