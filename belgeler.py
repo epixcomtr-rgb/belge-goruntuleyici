@@ -20,7 +20,7 @@ import udf_okuyucu
 
 Image.MAX_IMAGE_PIXELS = 600_000_000
 
-SURUM = "1.0.2"
+SURUM = "1.1.0"
 
 UZANTILAR = {
     ".pdf": "PDF", ".udf": "UDF",
@@ -31,11 +31,12 @@ UZANTILAR = {
 }
 
 DOSYA_TURLERI = [
-    ("Desteklenen belgeler", "*.pdf *.udf *.tif *.tiff *.jpg *.jpeg *.jpe *.jfif *.png *.bmp *.dib *.gif *.webp"),
+    ("Desteklenen dosyalar", "*.pdf *.udf *.tif *.tiff *.jpg *.jpeg *.jpe *.jfif *.png *.bmp *.dib *.gif *.webp *.zip *.rar *.7z"),
     ("PDF", "*.pdf"),
     ("UYAP UDF", "*.udf"),
     ("TIFF", "*.tif *.tiff"),
     ("Resim", "*.jpg *.jpeg *.jpe *.jfif *.png *.bmp *.dib *.gif *.webp"),
+    ("Arşiv (ZIP, RAR, 7z)", "*.zip *.rar *.7z"),
     ("Tüm dosyalar", "*.*"),
 ]
 

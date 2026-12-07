@@ -11,7 +11,7 @@ permissions:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: utf-8
-  SURUM: "1.0.2"
+  SURUM: "1.1.0"
 
 jobs:
   derle:
@@ -56,6 +56,15 @@ jobs:
       - name: İkon
         run: python ikon_uret.py ikon.ico
 
+      - name: 7-Zip bileşenini hazırla (RAR / 7z okuma için)
+        id: yedizip
+        run: |
+          $kaynak = Join-Path $env:ProgramFiles '7-Zip'
+          if (-not (Test-Path "$kaynak\7z.exe")) { throw "7-Zip derleme makinesinde yok" }
+          New-Item -ItemType Directory -Force 7z | Out-Null
+          Copy-Item "$kaynak\7z.exe", "$kaynak\7z.dll", "$kaynak\License.txt" 7z\
+          & .\7z\7z.exe i | Select-Object -First 3 | Tee-Object kayit\7zip_surum.log
+
       - name: PyInstaller (klasör)
         id: onedir
         run: |
@@ -63,7 +72,9 @@ jobs:
             --icon ikon.ico --add-data "ikon.ico;." `
             --collect-all pypdfium2 --collect-all pypdfium2_raw `
             --collect-data reportlab --collect-submodules reportlab.pdfbase --collect-submodules reportlab.lib `
-            --hidden-import PIL._tkinter_finder `
+            --hidden-import PIL._tkinter_finder --hidden-import PIL.ImageWin `
+            --add-data "epix_logo.png;." `
+            --add-binary "7z\7z.exe;7z" --add-binary "7z\7z.dll;7z" --add-data "7z\License.txt;7z" `
             belge_goruntuleyici.py 2>&1 | Tee-Object kayit\pyinstaller_onedir.log | Select-Object -Last 40
           if (-not (Test-Path dist\BelgeGoruntuleyici\BelgeGoruntuleyici.exe)) { throw "exe oluşmadı" }
 
@@ -75,7 +86,9 @@ jobs:
             --icon ikon.ico --add-data "ikon.ico;." `
             --collect-all pypdfium2 --collect-all pypdfium2_raw `
             --collect-data reportlab --collect-submodules reportlab.pdfbase --collect-submodules reportlab.lib `
-            --hidden-import PIL._tkinter_finder `
+            --hidden-import PIL._tkinter_finder --hidden-import PIL.ImageWin `
+            --add-data "epix_logo.png;." `
+            --add-binary "7z\7z.exe;7z" --add-binary "7z\7z.dll;7z" --add-data "7z\License.txt;7z" `
             belge_goruntuleyici.py 2>&1 | Tee-Object kayit\pyinstaller_onefile.log | Select-Object -Last 40
           if (-not (Test-Path dist1\BelgeGoruntuleyici.exe)) { throw "tek exe oluşmadı" }
 
@@ -84,6 +97,9 @@ jobs:
         run: |
           $beklenen = (Get-Content test_dosyalari\beklenen.txt -Encoding utf8 | Select-Object -First 1).Trim()
           $iyiler = Get-ChildItem test_dosyalari -File | Where-Object { $_.Extension -ne '.txt' -and $_.Name -notlike 'bozuk_*' -and $_.Name -notlike '*sifreli*' } | ForEach-Object { $_.FullName }
+          $arsivler = Get-ChildItem test_dosyalari\arsiv -File | Where-Object { $_.Extension -in '.zip', '.rar', '.7z' } | ForEach-Object { $_.FullName }
+          "Arşivler: $($arsivler.Count)"
+          if ($arsivler.Count -lt 3) { throw "test arşivleri eksik" }
           $hata = 0
           foreach ($t in @(@{ad='klasor'; exe="$PWD\dist\BelgeGoruntuleyici\BelgeGoruntuleyici.exe"}, @{ad='tek'; exe="$PWD\dist1\BelgeGoruntuleyici.exe"})) {
             $is = "$PWD\sina_$($t.ad)"
@@ -98,7 +114,7 @@ jobs:
             } else { "[$($t.ad)] kontrol_raporu.txt yok"; $hata++ }
             if (Test-Path "$is\hata_raporu.txt") { Copy-Item "$is\hata_raporu.txt" "kayit\hata_raporu_$($t.ad).txt" }
 
-            $p = Start-Process -FilePath $t.exe -ArgumentList (@('--selftest') + $iyiler) -WorkingDirectory $is -Wait -PassThru
+            $p = Start-Process -FilePath $t.exe -ArgumentList (@('--selftest') + $iyiler + $arsivler + @('--sifre', '1234')) -WorkingDirectory $is -Wait -PassThru
             "[$($t.ad)] --selftest çıkış kodu: $($p.ExitCode)"
             if (Test-Path "$is\selftest_raporu.txt") {
               Copy-Item "$is\selftest_raporu.txt" "kayit\selftest_raporu_$($t.ad).txt"
@@ -113,6 +129,28 @@ jobs:
           if (Test-Path $tmp) { Copy-Item $tmp kayit\beklenmeyen_hata.txt }
           if ($hata -ne 0) { throw "$hata sınama başarısız" }
 
+      - name: Doğrudan yazdırmayı sına (Microsoft Print to PDF varsa)
+        id: yazdir
+        run: |
+          Get-Printer | Select-Object Name, DriverName | Format-Table -AutoSize | Out-String | Tee-Object kayit\yazicilar.log
+          $yazici = Get-Printer -Name 'Microsoft Print to PDF' -ErrorAction SilentlyContinue
+          if (-not $yazici) { "Microsoft Print to PDF yok; yazdırma sınaması ATLANDI" | Tee-Object kayit\yazdir.log; exit 0 }
+          $is = "$PWD\sina_yazdir"
+          New-Item -ItemType Directory -Force $is | Out-Null
+          $exe = "$PWD\dist\BelgeGoruntuleyici\BelgeGoruntuleyici.exe"
+          $hata = 0
+          foreach ($d in @(@{ad='pdf_cok.pdf'; n=6}, @{ad='tiff_g3_faks.tif'; n=3}, @{ad='udf_dilekce.udf'; n=1}, @{ad='pdf_yatay.pdf'; n=2})) {
+            $cikti = "$is\$($d.ad).yazdir.pdf"
+            $p = Start-Process -FilePath $exe -ArgumentList @('--yazdir-test', "$PWD\test_dosyalari\$($d.ad)", '"Microsoft Print to PDF"', "`"$cikti`"") -WorkingDirectory $is -Wait -PassThru
+            Get-Content "$is\yazdir_raporu.txt" -Encoding utf8 | Tee-Object -Append kayit\yazdir.log
+            Start-Sleep -Seconds 2
+            if (-not (Test-Path $cikti)) { "[$($d.ad)] çıktı oluşmadı"; $hata++; continue }
+            $n = python -c "import pypdfium2,sys; print(len(pypdfium2.PdfDocument(sys.argv[1])))" $cikti
+            "[$($d.ad)] yazıcı çıktısı: $n sayfa (beklenen $($d.n)), $((Get-Item $cikti).Length) bayt" | Tee-Object -Append kayit\yazdir.log
+            if ([int]$n -ne $d.n) { $hata++ }
+          }
+          if ($hata -ne 0) { throw "$hata yazdırma sınaması başarısız" }
+
       - name: Zip'leri hazırla
         id: zip
         run: |
@@ -122,12 +160,14 @@ jobs:
           Copy-Item -Recurse dist\BelgeGoruntuleyici\* $p
           Copy-Item ilisklendir.bat, ilisklendirmeyi_kaldir.bat $p
           Copy-Item README.md "$p\BENIOKU.md"
+          Copy-Item 7z\License.txt "$p\7-Zip-lisansi.txt"
           Compress-Archive -Path $p -DestinationPath cikti\BelgeGoruntuleyici-portable.zip -CompressionLevel Optimal
           $t = "paket1\BelgeGoruntuleyici"
           New-Item -ItemType Directory -Force $t | Out-Null
           Copy-Item dist1\BelgeGoruntuleyici.exe $t
           Copy-Item ilisklendir.bat, ilisklendirmeyi_kaldir.bat $t
           Copy-Item README.md "$t\BENIOKU.md"
+          Copy-Item 7z\License.txt "$t\7-Zip-lisansi.txt"
           Compress-Archive -Path $t -DestinationPath cikti\BelgeGoruntuleyici-tek-exe.zip -CompressionLevel Optimal
           Get-ChildItem cikti | ForEach-Object { "{0}  {1}  {2}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Length, $_.Name } | Tee-Object kayit\sha256.txt
 
@@ -163,7 +203,9 @@ jobs:
           $r.Add("| kaynaktan test | ${{ steps.kaynak.outcome }} |")
           $r.Add("| pyinstaller klasör | ${{ steps.onedir.outcome }} |")
           $r.Add("| pyinstaller tek exe | ${{ steps.onefile.outcome }} |")
+          $r.Add("| 7-Zip bileşeni | ${{ steps.yedizip.outcome }} |")
           $r.Add("| exe sınama | ${{ steps.sina.outcome }} |")
+          $r.Add("| doğrudan yazdırma | ${{ steps.yazdir.outcome }} |")
           $r.Add("| zip | ${{ steps.zip.outcome }} |")
           $r.Add("| release | ${{ steps.release.outcome }} |")
           if (Test-Path kayit) {

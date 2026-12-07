@@ -11,6 +11,7 @@ import base64
 import io
 import os
 import random
+import tempfile
 import struct
 import sys
 import zipfile
@@ -173,6 +174,115 @@ def _tiff_son_kayit_bozuk(s, ad, sayfa):
     s.iyi(ad, sayfa)
 
 
+def rar4_yaz(yol, dosyalar):
+    """Sıkıştırmasız (store) RAR 4 arşivi yazar: [(arşivdeki ad, bayt), ...].
+    RAR oluşturan araç her yerde bulunmadığı için test arşivi böyle üretilir;
+    okuma tarafı yine 7-Zip'tir. Adlar ASCII olmalı."""
+    import zlib
+
+    def blok(tur, bayrak, govde):
+        h = struct.pack("<BHH", tur, bayrak, 7 + len(govde)) + govde
+        return struct.pack("<H", zlib.crc32(h) & 0xFFFF) + h
+
+    zaman = ((2026 - 1980) << 25) | (12 << 21) | (7 << 16) | (10 << 11)
+
+    def baslik(ad, veri, klasor=False):
+        isim = ad.replace("/", "\\").encode("ascii")
+        govde = struct.pack("<IIBIIBBHI", len(veri), len(veri), 2, zlib.crc32(veri) & 0xFFFFFFFF, zaman,
+                            20, 0x30, len(isim), 0x10 if klasor else 0x20) + isim
+        return blok(0x74, 0x8000 | (0x00E0 if klasor else 0), govde)
+
+    cikti = bytearray(b"Rar!\x1a\x07\x00")
+    cikti += blok(0x73, 0, struct.pack("<HI", 0, 0))
+    klasorler = set()
+    for ad, veri in dosyalar:
+        parcalar = ad.split("/")
+        for i in range(1, len(parcalar)):
+            k = "/".join(parcalar[:i])
+            if k not in klasorler:
+                klasorler.add(k)
+                cikti += baslik(k, b"", klasor=True)
+        cikti += baslik(ad, veri) + veri
+    cikti += blok(0x7B, 0, b"")
+    with open(yol, "wb") as f:
+        f.write(cikti)
+
+
+def _oku(yol):
+    with open(yol, "rb") as f:
+        return f.read()
+
+
+def arsivleri_uret(klasor):
+    """klasor/arsiv/ altına test arşivleri ve arsiv_beklenen.txt yazar.
+    Satır biçimi: ad  açılacak_belge_sayısı  toplam_sayfa"""
+    hedef = os.path.join(klasor, "arsiv")
+    os.makedirs(hedef, exist_ok=True)
+    for ad in os.listdir(hedef):
+        if os.path.isfile(os.path.join(hedef, ad)):
+            os.remove(os.path.join(hedef, ad))
+    k = lambda ad: _oku(os.path.join(klasor, ad))  # noqa: E731
+    beklenen = []
+
+    # 1) İç içe: ZIP içinde klasörler, desteklenmeyen dosya ve bir RAR
+    ic_rar = os.path.join(hedef, "_ic.rar")
+    rar4_yaz(ic_rar, [("faks.tif", k("tiff_g3_faks.tif")), ("foto.jpg", k("resim_foto.jpg"))])
+    with zipfile.ZipFile(os.path.join(hedef, "dava_dosyasi.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Dava 2026/Dilekçe.udf", k("udf_dilekce.udf"))
+        z.writestr("Dava 2026/Ekler/tebligat.tif", k("tiff_g4.tif"))
+        z.writestr("Dava 2026/Ekler/karar.pdf", k("pdf_cok.pdf"))
+        z.writestr("notlar.txt", "Bu dosya görüntülenemez, yalnızca kaydedilebilir.\n".encode("utf-8"))
+        z.write(ic_rar, "ic/ekler.rar")
+    os.remove(ic_rar)
+    beklenen.append(("dava_dosyasi.zip", 5, 1 + 4 + 6 + 3 + 1))
+
+    # 2) Eski Türkçe Windows zip'i: adlar UTF-8 işaretsiz, cp857
+    adlar = [("Tutanak_çğışöü.tif", "tiff_lzw.tif"), ("Klasör/Ek_İ.pdf", "pdf_tek.pdf")]
+    tampon = io.BytesIO()
+    with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
+        for i, (ad, kaynak) in enumerate(adlar):
+            z.writestr("Q%02d" % i + "#" * (len(ad.encode("cp857")) - 3), k(kaynak))
+    v = tampon.getvalue()
+    for i, (ad, _k) in enumerate(adlar):
+        yer = ("Q%02d" % i + "#" * (len(ad.encode("cp857")) - 3)).encode("ascii")
+        assert v.count(yer) == 2, "yer tutucu ad iki kez (yerel + merkezi) geçmeli"
+        v = v.replace(yer, ad.encode("cp857"))
+    with open(os.path.join(hedef, "eski_turkce.zip"), "wb") as f:
+        f.write(v)
+    beklenen.append(("eski_turkce.zip", 2, 3 + 1))
+
+    # 3) RAR (WinRAR) arşivi, klasörlü
+    rar4_yaz(os.path.join(hedef, "belgeler.rar"), [
+        ("Tarama/sayfa1.tif", k("tiff_jpeg.tif")), ("Tarama/sayfa2.tif", k("tiff_packbits.tif")),
+        ("rapor.pdf", k("pdf_yatay.pdf")), ("oku.txt", b"metin\n")])
+    beklenen.append(("belgeler.rar", 3, 2 + 2 + 2))
+
+    # 4) Şifreli arşivler (şifre 1234): 7-Zip varsa
+    import arsiv
+    yedizip = arsiv.yedizip_yolu()
+    if yedizip:
+        import subprocess
+        gecici = tempfile.mkdtemp(prefix="bg_test_")
+        for ad in ("pdf_tek.pdf", "resim_foto.png", "udf_4sayfa.udf"):
+            with open(os.path.join(gecici, ad), "wb") as f:
+                f.write(k(ad))
+        subprocess.run([yedizip, "a", "-tzip", "-p" + SIFRE, "-mem=AES256", os.path.join(hedef, "sifreli_aes.zip"),
+                        os.path.join(gecici, "pdf_tek.pdf"), os.path.join(gecici, "resim_foto.png")],
+                       check=True, stdout=subprocess.DEVNULL)
+        beklenen.append(("sifreli_aes.zip", 2, 2))
+        subprocess.run([yedizip, "a", "-t7z", "-p" + SIFRE, "-mhe=on", os.path.join(hedef, "sifreli.7z"),
+                        os.path.join(gecici, "udf_4sayfa.udf")], check=True, stdout=subprocess.DEVNULL)
+        beklenen.append(("sifreli.7z", 1, 4))
+        for ad in os.listdir(gecici):
+            os.remove(os.path.join(gecici, ad))
+        os.rmdir(gecici)
+
+    with open(os.path.join(hedef, "arsiv_beklenen.txt"), "w", encoding="utf-8") as f:
+        for b in beklenen:
+            f.write("%s %d %d\n" % b)
+    return beklenen
+
+
 def uret(klasor):
     os.makedirs(klasor, exist_ok=True)
     for n in os.listdir(klasor):
@@ -284,11 +394,14 @@ def uret(klasor):
         z.writestr("content.xml", "<template><content><![CDATA[yarım")
     s.bozuk("bozuk_xml.udf")
 
+    arsivler = arsivleri_uret(klasor)
     ozet = "Dosya: %d  Sayfa: %d  Hata: %d" % (s.dosya, s.sayfa, s.hata)
     with open(os.path.join(klasor, "beklenen.txt"), "w", encoding="utf-8") as f:
         f.write(ozet + "\n")
     with open(os.path.join(klasor, "liste.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(s.liste) + "\n")
+        for b in arsivler:
+            f.write("arsiv/%-24s %d belge, %d sayfa\n" % b)
     return ozet
 
 

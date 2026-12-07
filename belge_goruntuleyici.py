@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Belge Görüntüleyici - PDF, UYAP UDF, TIFF ve resimler için çevrimdışı,
-kurulum gerektirmeyen görüntüleyici.
+"""Belge Görüntüleyici - PDF, UYAP UDF, TIFF, resimler ve ZIP/RAR arşivleri için
+çevrimdışı, kurulum gerektirmeyen görüntüleyici.
 
 Kullanım:
   BelgeGoruntuleyici.exe [dosya]
   BelgeGoruntuleyici.exe --check <klasör> [--sifre X]   -> kontrol_raporu.txt
   BelgeGoruntuleyici.exe --pdf <giriş> [çıkış]
-  BelgeGoruntuleyici.exe --selftest <dosyalar...>       -> selftest_raporu.txt
+  BelgeGoruntuleyici.exe --selftest <dosyalar...> [--sifre X] -> selftest_raporu.txt
+  BelgeGoruntuleyici.exe --yazdir-test <dosya> <yazıcı> <çıktı> -> yazdir_raporu.txt
 """
 import os
 import sys
@@ -14,9 +15,12 @@ import tempfile
 import time
 import traceback
 
+import arsiv
 import belgeler
+import yazici
 
 PROGRAM = "Belge Görüntüleyici"
+EPIX_ADRES = "https://www.epix.tr/"
 BOSLUK = 14           # sayfalar arası boşluk (piksel)
 ZOOM_ADIMLARI = [0.10, 0.25, 0.33, 0.50, 0.67, 0.75, 0.90, 1.00, 1.10, 1.25, 1.50,
                  1.75, 2.00, 2.50, 3.00, 4.00, 5.00, 6.00, 8.00]
@@ -60,9 +64,18 @@ class Uygulama:
         self._son_klasor = os.path.expanduser("~")
         self.ekran_dpi = max(72.0, float(kok.winfo_fpixels("1i")))
         self.hatalar = []
+        self.olcek = self.ekran_dpi / 96.0
+        self._arsivler = []             # açık arşivler (iç içe olanlar dahil)
+        self.dugumler = {}              # ağaç düğümü -> (arşiv, Giris, tür)
+        self._cikarilan = {}            # ağaç düğümü -> geçici dosya yolu
+        self._belge_arsivden = False
+        self.panel = None
+        self._panel_gorunur = False
+        self._secim_zamanlayici = None
 
         kok.title(PROGRAM)
-        kok.geometry("1100x800")
+        kok.geometry("%dx%d" % (int(1220 * min(self.olcek, 1.25)), int(820 * min(self.olcek, 1.25))))
+        kok.protocol("WM_DELETE_WINDOW", self.kapat)
         kok.minsize(560, 400)
         try:
             ikon = kaynak_yolu("ikon.ico")
@@ -74,9 +87,10 @@ class Uygulama:
         if "vista" in stil.theme_names():
             stil.theme_use("vista")
         stil.configure("Arac.TButton", padding=(4, 3))
+        self._logolari_hazirla()
         self._arac_cubugu()
-        self._tuval()
         self._durum_cubugu()
+        self._tuval()
         self._kisayollar()
         self._durumu_guncelle()
 
@@ -86,6 +100,10 @@ class Uygulama:
         cubuk = ttk.Frame(self.kok, padding=(6, 4))
         cubuk.pack(side="top", fill="x")
         self.dugmeler = {}
+        if self._logo_kucuk is not None:
+            logo = ttk.Label(cubuk, image=self._logo_kucuk, cursor="hand2")
+            logo.pack(side="right", padx=(10, 4))
+            logo.bind("<Button-1>", lambda e: self.epix_ac())
 
         def dugme(metin, komut, ipucu=None, anahtar=None, gen=None):
             d = ttk.Button(cubuk, text=metin, command=komut, style="Arac.TButton",
@@ -129,8 +147,10 @@ class Uygulama:
 
     def _tuval(self):
         tk, ttk = self.tk, self.ttk
-        govde = ttk.Frame(self.kok)
-        govde.pack(side="top", fill="both", expand=True)
+        self.bolme = ttk.PanedWindow(self.kok, orient="horizontal")
+        self.bolme.pack(side="top", fill="both", expand=True)
+        govde = ttk.Frame(self.bolme)
+        self.bolme.add(govde, weight=1)
         self.tuval = tk.Canvas(govde, background=ZEMIN, highlightthickness=0, borderwidth=0)
         dikey = ttk.Scrollbar(govde, orient="vertical", command=self._dikey_kaydir)
         yatay = ttk.Scrollbar(govde, orient="horizontal", command=self._yatay_kaydir)
@@ -156,9 +176,16 @@ class Uygulama:
         ttk = self.ttk
         cubuk = ttk.Frame(self.kok, padding=(8, 2))
         cubuk.pack(side="bottom", fill="x")
+        import tkinter.font as tkfont
+        bag_font = tkfont.nametofont("TkDefaultFont").copy()
+        bag_font.configure(underline=True)
+        bag = ttk.Label(cubuk, text="epix.tr tarafından yapıldı", foreground="#0f6cbd", cursor="hand2",
+                        font=bag_font)
+        bag.pack(side="right")
+        bag.bind("<Button-1>", lambda e: self.epix_ac())
+        ttk.Label(cubuk, text="Sürüm %s  ·  " % belgeler.SURUM, foreground="#777").pack(side="right")
         self.durum = ttk.Label(cubuk, text="")
-        self.durum.pack(side="left")
-        ttk.Label(cubuk, text="Sürüm %s" % belgeler.SURUM, foreground="#777").pack(side="right")
+        self.durum.pack(side="left", fill="x", expand=True)
 
     def _kisayollar(self):
         k = self.kok
@@ -199,10 +226,12 @@ class Uygulama:
         self.tuval.delete("all")
         g = max(self.tuval.winfo_width(), 400)
         y = max(self.tuval.winfo_height(), 300)
-        self.tuval.create_text(g // 2, y // 2 - 20, text="Bir belge açmak için “Aç…” düğmesine basın",
+        if self._logo_buyuk is not None:
+            self.tuval.create_image(g // 2, y // 2 - 50, image=self._logo_buyuk, anchor="s", tags="karsilama")
+        self.tuval.create_text(g // 2, y // 2 - 10, text="Bir belge açmak için “Aç…” düğmesine basın",
                                fill="#e8ebf0", font=("Segoe UI", 15), tags="karsilama")
-        self.tuval.create_text(g // 2, y // 2 + 14,
-                               text="PDF · UYAP UDF · TIFF · JPG · PNG · BMP · GIF · WebP",
+        self.tuval.create_text(g // 2, y // 2 + 24,
+                               text="PDF · UYAP UDF · TIFF · JPG · PNG · BMP · GIF · WebP · ZIP · RAR",
                                fill="#b9c0cc", font=("Segoe UI", 10), tags="karsilama")
         self.tuval.configure(scrollregion=(0, 0, g, y))
 
@@ -215,9 +244,11 @@ class Uygulama:
                                              filetypes=belgeler.DOSYA_TURLERI)
             if not yol:
                 return False
+        if arsiv.arsiv_mi(yol):
+            return self.arsiv_ac(yol)
         return self.yukle(yol)
 
-    def yukle(self, yol, sifre=None, sessiz=False):
+    def yukle(self, yol, sifre=None, sessiz=False, gorunen_ad=None, arsivden=False):
         from tkinter import messagebox, simpledialog
         self.durum.configure(text="Açılıyor: %s" % os.path.basename(yol))
         self.kok.update_idletasks()
@@ -246,10 +277,14 @@ class Uygulama:
         if self.belge is not None:
             self.belge.kapat()
         self.belge = yeni
-        self._son_klasor = os.path.dirname(os.path.abspath(yol))
+        self._belge_arsivden = arsivden
+        if not arsivden:
+            self._son_klasor = os.path.dirname(os.path.abspath(yol))
+            if self._panel_gorunur:
+                self.agac.selection_remove(self.agac.selection())
         self.donus = 0
         self.sigdirma = "genislik"
-        self.kok.title("%s — %s" % (self.belge.ad, PROGRAM))
+        self.kok.title("%s — %s" % (gorunen_ad or self.belge.ad, PROGRAM))
         self.tuval.delete("all")
         self.cizilen.clear()
         self._yerlesimi_kur(koru=False)
@@ -310,6 +345,24 @@ class Uygulama:
         from tkinter import messagebox
         if not self.belge:
             return
+        if yazici.destekleniyor():
+            def ilerleme(n, toplam):
+                self.durum.configure(text="Yazdırılıyor: %d / %d sayfa…" % (min(n + 1, toplam), toplam)
+                                     if n < toplam else "Yazıcıya gönderildi: %d sayfa." % toplam)
+                self.kok.update()
+            try:
+                self.kok.configure(cursor="watch")
+                n = yazici.pencereyle_yazdir(self.belge, self.gecerli_sayfa(), yazici.pencere_kolu(self.kok),
+                                             self.belge.ad, ilerleme=ilerleme)
+                if not n:
+                    self._durumu_guncelle()
+            except Exception as e:
+                messagebox.showerror(PROGRAM, "Yazdırılamadı.\n\n%s" % e, parent=self.kok)
+                self._durumu_guncelle()
+            finally:
+                self.kok.configure(cursor="")
+            return
+        # Windows dışında: PDF'e çevirip sistemin PDF programına bırak
         try:
             klasor = os.path.join(tempfile.gettempdir(), "BelgeGoruntuleyici")
             os.makedirs(klasor, exist_ok=True)
@@ -333,6 +386,370 @@ class Uygulama:
                     pass
         messagebox.showinfo(PROGRAM, "Bilgisayarda PDF açan bir program bulunamadı.\n"
                             "Belge şuraya PDF olarak kaydedildi:\n\n%s" % hedef, parent=self.kok)
+
+    # ------------------------------------------------------------------ logo ve bağlantı
+    def _logolari_hazirla(self):
+        self._logo_kucuk = self._logo_buyuk = None
+        try:
+            from PIL import Image, ImageTk
+            ham = Image.open(kaynak_yolu("epix_logo.png")).convert("RGBA")
+
+            from PIL import ImageDraw
+
+            def boyutla(yuk):
+                yuk = max(12, int(round(yuk * self.olcek)))
+                return ham.resize((int(ham.width * yuk / ham.height), yuk), Image.LANCZOS)
+
+            # Araç çubuğu açık renkli: limon yeşili logo sitedeki gibi koyu zemin üzerinde
+            logo = boyutla(20)
+            pay_x, pay_y = int(10 * self.olcek), int(4 * self.olcek)
+            rozet = Image.new("RGBA", (logo.width + 2 * pay_x, logo.height + 2 * pay_y), (0, 0, 0, 0))
+            ImageDraw.Draw(rozet).rounded_rectangle([0, 0, rozet.width - 1, rozet.height - 1],
+                                                    radius=int(8 * self.olcek), fill=(22, 64, 75, 255))
+            rozet.alpha_composite(logo, (pay_x, pay_y))
+            self._logo_kucuk = ImageTk.PhotoImage(rozet)
+            self._logo_buyuk = ImageTk.PhotoImage(boyutla(64))
+        except Exception:
+            pass
+
+    def epix_ac(self):
+        import webbrowser
+        try:
+            webbrowser.open(EPIX_ADRES)
+        except Exception:
+            pass
+
+    def kapat(self):
+        try:
+            if self.belge is not None:
+                self.belge.kapat()
+                self.belge = None
+            self._arsivleri_temizle()
+        finally:
+            self.kok.destroy()
+
+    # ------------------------------------------------------------------ arşiv (ZIP, RAR, 7z)
+    def _arsiv_paneli_kur(self):
+        if self.panel is not None:
+            return
+        ttk = self.ttk
+        p = ttk.Frame(self.bolme, padding=(6, 6, 2, 6))
+        ust = ttk.Frame(p)
+        ust.pack(side="top", fill="x")
+        self.panel_baslik = ttk.Label(ust, text="", font=("Segoe UI", 10, "bold"))
+        self.panel_baslik.pack(side="left", fill="x", expand=True)
+        ttk.Button(ust, text="✕", width=3, command=self.arsivi_kapat).pack(side="right")
+        alt = ttk.Frame(p)
+        alt.pack(side="bottom", fill="x", pady=(6, 0))
+        ttk.Button(alt, text="Seçileni kaydet…", command=self.secileni_kaydet).pack(side="left")
+        self.panel_bilgi = ttk.Label(alt, text="", foreground="#666")
+        self.panel_bilgi.pack(side="right", padx=4)
+        orta = ttk.Frame(p)
+        orta.pack(side="top", fill="both", expand=True, pady=(6, 0))
+        self.agac = ttk.Treeview(orta, columns=("boyut",), show="tree headings", selectmode="browse")
+        self.agac.heading("#0", text="Ad", anchor="w")
+        self.agac.heading("boyut", text="Boyut", anchor="e")
+        self.agac.column("#0", width=int(230 * self.olcek), stretch=True)
+        self.agac.column("boyut", width=int(70 * self.olcek), anchor="e", stretch=False)
+        kay = ttk.Scrollbar(orta, orient="vertical", command=self.agac.yview)
+        self.agac.configure(yscrollcommand=kay.set)
+        self.agac.pack(side="left", fill="both", expand=True)
+        kay.pack(side="right", fill="y")
+        self.agac.tag_configure("desteksiz", foreground="#8a8f98")
+        self.agac.tag_configure("arsiv", foreground="#0f766e")
+        self.agac.tag_configure("klasor", foreground="#1f2937")
+        self.agac.bind("<<TreeviewSelect>>", self._agac_secildi)
+        self.agac.bind("<<TreeviewOpen>>", self._agac_acildi)
+        self.agac.bind("<Double-1>", self._agac_cift)
+        self.agac.bind("<Return>", self._agac_cift)
+        self.panel = p
+
+    def _paneli_goster(self):
+        self._arsiv_paneli_kur()
+        if not self._panel_gorunur:
+            self.bolme.insert(0, self.panel, weight=0)
+            self._panel_gorunur = True
+            self.kok.after(60, lambda: self._sash(int(330 * self.olcek)))
+
+    def _sash(self, x):
+        try:
+            self.bolme.sashpos(0, x)
+        except Exception:
+            pass
+
+    def _sifre_sor(self, soru, yanlis):
+        from tkinter import simpledialog
+        if yanlis:
+            soru = "Şifre yanlış. Tekrar deneyin:"
+        return simpledialog.askstring("Şifre", soru, show="•", parent=self.kok)
+
+    def _arsivleri_temizle(self):
+        for a in self._arsivler:
+            try:
+                a.kapat()
+            except Exception:
+                pass
+        self._arsivler = []
+        self.dugumler.clear()
+        self._cikarilan.clear()
+
+    def arsivi_kapat(self):
+        if self._belge_arsivden and self.belge is not None:
+            # Belge arşivden çıkarılan geçici dosyadan açıldı; arşivle birlikte kapanır
+            self.belge.kapat()
+            self.belge = None
+            self.yerlesim = []
+            self.cizilen.clear()
+            self.kok.title(PROGRAM)
+            self._karsilama()
+        self._arsivleri_temizle()
+        if self._panel_gorunur:
+            self.agac.delete(*self.agac.get_children())
+            self.bolme.forget(self.panel)
+            self._panel_gorunur = False
+        self._durumu_guncelle()
+
+    def arsiv_ac(self, yol, sifre=None, sessiz=False):
+        from tkinter import messagebox
+        self.durum.configure(text="Arşiv açılıyor: %s" % os.path.basename(yol))
+        self.kok.update_idletasks()
+        yanlis = False
+        while True:
+            try:
+                a = arsiv.ac(yol, sifre=sifre)
+                break
+            except arsiv.ArsivSifreGerekli as e:
+                if sessiz:
+                    raise
+                sifre = self._sifre_sor("Bu arşiv şifreli. Şifreyi yazın:", e.yanlis or yanlis)
+                if sifre is None:
+                    self._durumu_guncelle()
+                    return False
+                yanlis = True
+            except Exception as e:
+                if sessiz:
+                    raise
+                messagebox.showerror(PROGRAM, "Arşiv açılamadı.\n\n%s\n\n%s" % (os.path.basename(yol), e),
+                                     parent=self.kok)
+                self._durumu_guncelle()
+                return False
+        self.arsivi_kapat()
+        self._arsivler = [a]
+        self._paneli_goster()
+        self.panel_baslik.configure(text=a.ad)
+        dosya, belge_sayisi = self._agaca_ekle("", a)
+        self.panel_bilgi.configure(text="%d dosya, %d belge" % (dosya, belge_sayisi))
+        self._son_klasor = os.path.dirname(os.path.abspath(yol))
+        self.kok.title("%s — %s" % (a.ad, PROGRAM))
+        ilk = self._ilk_belge("")
+        if ilk and not sessiz:
+            self.agac.see(ilk)
+            self.agac.selection_set(ilk)
+            self.agac.focus(ilk)
+        self._durumu_guncelle()
+        if not belge_sayisi:
+            self.durum.configure(text="Arşivde görüntülenebilecek belge yok. Dosyaları “Seçileni kaydet…” ile dışarı alabilirsiniz.")
+        return True
+
+    @staticmethod
+    def _boyut_metni(n):
+        if n < 1024:
+            return "%d B" % n
+        if n < 1024 ** 2:
+            return "%.0f KB" % (n / 1024.0)
+        if n < 1024 ** 3:
+            return "%.1f MB" % (n / 1024.0 ** 2)
+        return "%.1f GB" % (n / 1024.0 ** 3)
+
+    def _agaca_ekle(self, ust, a):
+        """Arşivin içeriğini ağaca ekler. Dönüş: (dosya sayısı, görüntülenebilir belge sayısı)."""
+        agac = arsiv.agac(a.girisler)
+        kucuk = len(a.girisler) <= 300
+        sayac = [0, 0]
+
+        def ekle(ebeveyn, dugumler, yol_oneki, derinlik):
+            def sira(ad):
+                return (0 if dugumler[ad][1] else 1, ad.casefold())
+            for ad in sorted(dugumler, key=sira):
+                giris, alt = dugumler[ad]
+                tam = yol_oneki + ad
+                if alt or (giris is not None and giris.klasor):
+                    iid = self.agac.insert(ebeveyn, "end", text=ad, values=("",), tags=("klasor",),
+                                           open=kucuk or derinlik == 0)
+                    self.dugumler[iid] = (a, giris or arsiv.Giris(tam, klasor=True), "klasor")
+                    ekle(iid, alt, tam + "/", derinlik + 1)
+                    continue
+                sayac[0] += 1
+                uz = os.path.splitext(ad)[1].lower()
+                if uz in belgeler.UZANTILAR:
+                    tur, etiket = "belge", ()
+                    sayac[1] += 1
+                elif uz in arsiv.ARSIV_UZANTILARI:
+                    tur, etiket = "arsiv", ("arsiv",)
+                else:
+                    tur, etiket = "diger", ("desteksiz",)
+                metin = ad + ("  🔒" if giris.sifreli else "")
+                iid = self.agac.insert(ebeveyn, "end", text=metin, values=(self._boyut_metni(giris.boyut),),
+                                       tags=etiket)
+                self.dugumler[iid] = (a, giris, tur)
+                if tur == "arsiv":
+                    # Açılınca içi okunacak: genişletme oku görünsün diye boş bir alt düğüm
+                    self.agac.insert(iid, "end", text="…", tags=("yer_tutucu",))
+        ekle(ust, agac, "", 0)
+        return sayac[0], sayac[1]
+
+    def _ilk_belge(self, ust):
+        for iid in self.agac.get_children(ust):
+            bilgi = self.dugumler.get(iid)
+            if bilgi and bilgi[2] == "belge":
+                return iid
+            if bilgi and bilgi[2] == "klasor":
+                bulunan = self._ilk_belge(iid)
+                if bulunan:
+                    return bulunan
+        return None
+
+    def _cikar(self, iid, sessiz=False):
+        """Ağaçtaki dosyayı geçici klasöre çıkarır; şifre gerekirse sorar."""
+        if iid in self._cikarilan and os.path.isfile(self._cikarilan[iid]):
+            return self._cikarilan[iid]
+        a, giris, _tur = self.dugumler[iid]
+        yanlis = False
+        while True:
+            try:
+                self.kok.configure(cursor="watch")
+                self.kok.update_idletasks()
+                yol = a.cikar(giris)
+                break
+            except arsiv.ArsivSifreGerekli as e:
+                if sessiz:
+                    raise
+                self.kok.configure(cursor="")
+                sifre = self._sifre_sor("“%s” şifreli. Arşivin şifresini yazın:" % giris.ad, e.yanlis or yanlis)
+                if sifre is None:
+                    return None
+                a.sifre = sifre
+                yanlis = True
+            finally:
+                self.kok.configure(cursor="")
+        self._cikarilan[iid] = yol
+        return yol
+
+    def _agac_secildi(self, _olay=None):
+        # Ok tuşlarıyla hızlı gezinirken her dosyayı tek tek açmamak için kısa bekle
+        if self._secim_zamanlayici is not None:
+            try:
+                self.kok.after_cancel(self._secim_zamanlayici)
+            except Exception:
+                pass
+        self._secim_zamanlayici = self.kok.after(120, self._secileni_goster)
+
+    def _secileni_goster(self):
+        self._secim_zamanlayici = None
+        secim = self.agac.selection()
+        if not secim:
+            return
+        bilgi = self.dugumler.get(secim[0])
+        if bilgi and bilgi[2] == "belge":
+            self.girisi_ac(secim[0])
+
+    def girisi_ac(self, iid, sessiz=False):
+        from tkinter import messagebox
+        a, giris, _tur = self.dugumler[iid]
+        try:
+            yol = self._cikar(iid, sessiz=sessiz)
+        except Exception as e:
+            if sessiz:
+                raise
+            messagebox.showerror(PROGRAM, "Dosya arşivden çıkarılamadı.\n\n%s\n\n%s" % (giris.yol, e),
+                                 parent=self.kok)
+            return False
+        if not yol:
+            return False
+        return self.yukle(yol, sessiz=sessiz, gorunen_ad="%s › %s" % (a.ad, giris.yol), arsivden=True)
+
+    def _agac_acildi(self, _olay=None):
+        iid = self.agac.focus()
+        bilgi = self.dugumler.get(iid)
+        if bilgi and bilgi[2] == "arsiv":
+            self.ic_arsivi_ac(iid)
+
+    def ic_arsivi_ac(self, iid, sifre=None, sessiz=False):
+        """Arşivin içindeki arşivi (zip içinde rar gibi) aynı ağaçta alt düğüm olarak açar."""
+        from tkinter import messagebox
+        cocuklar = self.agac.get_children(iid)
+        if not (len(cocuklar) == 1 and "yer_tutucu" in self.agac.item(cocuklar[0], "tags")):
+            return True     # zaten açılmış
+        try:
+            yol = self._cikar(iid, sessiz=sessiz)
+            if not yol:
+                return False
+            yanlis = False
+            while True:
+                try:
+                    alt = arsiv.ac(yol, sifre=sifre)
+                    break
+                except arsiv.ArsivSifreGerekli as e:
+                    if sessiz:
+                        raise
+                    sifre = self._sifre_sor("İçteki arşiv şifreli. Şifreyi yazın:", e.yanlis or yanlis)
+                    if sifre is None:
+                        return False
+                    yanlis = True
+        except Exception as e:
+            if sessiz:
+                raise
+            messagebox.showerror(PROGRAM, "İçteki arşiv açılamadı.\n\n%s" % e, parent=self.kok)
+            return False
+        self._arsivler.append(alt)
+        self.agac.delete(*cocuklar)
+        self._agaca_ekle(iid, alt)
+        self.agac.item(iid, open=True)
+        return True
+
+    def _agac_cift(self, _olay=None):
+        from tkinter import messagebox
+        secim = self.agac.selection()
+        if not secim:
+            return
+        bilgi = self.dugumler.get(secim[0])
+        if not bilgi:
+            return
+        if bilgi[2] == "diger":
+            if messagebox.askyesno(PROGRAM, "“%s” bu programda gösterilemiyor.\n\nBilgisayara kaydetmek ister misiniz?"
+                                   % bilgi[1].ad, parent=self.kok):
+                self.secileni_kaydet()
+        elif bilgi[2] == "arsiv":
+            self.ic_arsivi_ac(secim[0])
+        elif bilgi[2] == "belge":
+            self.girisi_ac(secim[0])
+
+    def secileni_kaydet(self):
+        import shutil
+        from tkinter import filedialog, messagebox
+        secim = self.agac.selection() if self._panel_gorunur else ()
+        if not secim or self.dugumler.get(secim[0], (None, None, "klasor"))[2] == "klasor":
+            messagebox.showinfo(PROGRAM, "Önce soldaki listeden bir dosya seçin.", parent=self.kok)
+            return
+        _a, giris, _tur = self.dugumler[secim[0]]
+        try:
+            kaynak = self._cikar(secim[0])
+        except Exception as e:
+            messagebox.showerror(PROGRAM, "Dosya arşivden çıkarılamadı.\n\n%s" % e, parent=self.kok)
+            return
+        if not kaynak:
+            return
+        uz = os.path.splitext(giris.ad)[1]
+        hedef = filedialog.asksaveasfilename(parent=self.kok, title="Dosyayı kaydet", initialdir=self._son_klasor,
+                                             initialfile=arsiv._guvenli_ad(giris.ad), defaultextension=uz,
+                                             filetypes=[("Aynı tür", "*" + uz if uz else "*.*"), ("Tüm dosyalar", "*.*")])
+        if not hedef:
+            return
+        try:
+            shutil.copyfile(kaynak, hedef)
+            self.durum.configure(text="Kaydedildi: %s" % hedef)
+        except Exception as e:
+            messagebox.showerror(PROGRAM, "Dosya kaydedilemedi.\n\n%s" % e, parent=self.kok)
 
     # ------------------------------------------------------------------ yerleşim
     def _sayfa_px(self, i):
@@ -605,7 +1022,47 @@ class Uygulama:
 
 
 # ---------------------------------------------------------------------- kendi kendini sınama
-def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt"):
+def _arsiv_beklenen(yol):
+    """Arşivin yanındaki arsiv_beklenen.txt'de "ad belge_sayısı sayfa_sayısı" satırı varsa döndürür."""
+    dosya = os.path.join(os.path.dirname(os.path.abspath(yol)), "arsiv_beklenen.txt")
+    if not os.path.isfile(dosya):
+        return None
+    with open(dosya, encoding="utf-8") as f:
+        for satir in f:
+            p = satir.split()
+            if len(p) >= 3 and p[0] == os.path.basename(yol):
+                return int(p[1]), int(p[2])
+    return None
+
+
+def _arsivi_sina(kok, uyg, yol, sifre):
+    """Arşivi panelde açar, iç içe arşivler dahil bütün belgeleri tek tek açar.
+    Dönüş: (açılan belge, toplam sayfa)."""
+    if not uyg.arsiv_ac(yol, sifre=sifre, sessiz=True):
+        raise RuntimeError("arşiv açılamadı")
+    kok.update()
+    belge = sayfa = 0
+    bekleyen = list(uyg.agac.get_children(""))
+    while bekleyen:
+        iid = bekleyen.pop(0)
+        bilgi = uyg.dugumler.get(iid)
+        tur = bilgi[2] if bilgi else None
+        if tur == "arsiv":
+            uyg.ic_arsivi_ac(iid, sifre=sifre, sessiz=True)
+        if tur == "belge":
+            uyg.agac.selection_set(iid)
+            if not uyg.girisi_ac(iid, sessiz=True):
+                raise RuntimeError("açılamadı: %s" % bilgi[1].yol)
+            kok.update()
+            if not uyg.cizilen:
+                raise RuntimeError("çizilmedi: %s" % bilgi[1].yol)
+            belge += 1
+            sayfa += uyg.belge.sayfa_sayisi()
+        bekleyen = list(uyg.agac.get_children(iid)) + bekleyen
+    return belge, sayfa
+
+
+def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt", sifre=None):
     """Pencereyi gerçekten kullanır: her dosyayı yükler, gezinir, yakınlaştırır,
     döndürür, PDF'e kaydeder. Sonunda rapor yazar ve pencereyi kapatır."""
     satirlar = ["%s %s - selftest" % (PROGRAM, belgeler.SURUM),
@@ -622,6 +1079,24 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt"):
     for yol in dosyalar:
         ad = os.path.basename(yol)
         uyg.hatalar = []
+        if arsiv.arsiv_mi(yol):
+            try:
+                bas = time.time()
+                belge, sayfa = _arsivi_sina(kok, uyg, yol, sifre)
+                beklenen = _arsiv_beklenen(yol)
+                if beklenen and beklenen != (belge, sayfa):
+                    raise RuntimeError("beklenen %d belge / %d sayfa, gelen %d / %d"
+                                       % (beklenen[0], beklenen[1], belge, sayfa))
+                if uyg.hatalar:
+                    raise RuntimeError("; ".join(uyg.hatalar))
+                satirlar.append("TAMAM  %-34s ARŞİV %3d belge %3d sayfa  %5.2f sn%s"
+                                % (ad, belge, sayfa, time.time() - bas, "" if beklenen else "  (beklenen yok)"))
+                uyg.arsivi_kapat()
+            except Exception as e:
+                hatalar += 1
+                satirlar.append("HATA   %-34s %s" % (ad, e))
+                satirlar.append("       " + traceback.format_exc().strip().replace("\n", "\n       "))
+            continue
         try:
             bas = time.time()
             if not uyg.yukle(yol, sessiz=True):
@@ -663,8 +1138,32 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt"):
     with open(rapor, "w", encoding="utf-8") as f:
         f.write("\n".join(satirlar) + "\n")
     belgeler._yaz("\n".join(satirlar))
-    kok.after(50, kok.destroy)
+    kok.after(50, uyg.kapat)
     return hatalar
+
+
+def yazdir_testi(argv):
+    """--yazdir-test <dosya> <yazıcı adı> <çıktı dosyası>: pencere açmadan yazdırır
+    (Microsoft Print to PDF gibi dosyaya yazan yazıcılarla sınama için)."""
+    rapor = ["%s %s - yazdırma sınaması" % (PROGRAM, belgeler.SURUM)]
+    kod = 0
+    try:
+        if len(argv) < 3:
+            raise RuntimeError("Kullanım: --yazdir-test <dosya> <yazıcı> <çıktı>")
+        b = belgeler.ac(argv[0])
+        try:
+            n = yazici.dogrudan_yazdir(b, argv[1], belge_adi=b.ad, cikti=os.path.abspath(argv[2]))
+        finally:
+            b.kapat()
+        rapor.append("YAZDIRILDI: %d sayfa -> %s" % (n, argv[2]))
+    except Exception as e:
+        kod = 1
+        rapor.append("HATA: %s" % e)
+        rapor.append(traceback.format_exc())
+    with open("yazdir_raporu.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(rapor) + "\n")
+    belgeler._yaz("\n".join(rapor))
+    return kod
 
 
 def main(argv=None):
@@ -672,6 +1171,8 @@ def main(argv=None):
     kod = belgeler.cli(argv)
     if kod is not None:
         return kod
+    if argv and argv[0] == "--yazdir-test":
+        return yazdir_testi(argv[1:])
 
     dpi_farkindaligi()
     import tkinter as tk
@@ -680,11 +1181,16 @@ def main(argv=None):
 
     if argv and argv[0] == "--selftest":
         dosyalar = argv[1:]
+        sifre = None
+        if "--sifre" in dosyalar:
+            k = dosyalar.index("--sifre")
+            sifre = dosyalar[k + 1] if k + 1 < len(dosyalar) else ""
+            dosyalar = dosyalar[:k] + dosyalar[k + 2:]
         sonuc = {"hata": 0}
 
         def calistir():
             try:
-                sonuc["hata"] = selftest(kok, uyg, dosyalar)
+                sonuc["hata"] = selftest(kok, uyg, dosyalar, sifre=sifre)
             except Exception:
                 with open("selftest_raporu.txt", "w", encoding="utf-8") as f:
                     f.write(traceback.format_exc() + "\nHATALAR: 1\n")
@@ -697,7 +1203,7 @@ def main(argv=None):
 
     dosya = next((a for a in argv if not a.startswith("--")), None)
     if dosya:
-        kok.after(100, lambda: uyg.yukle(dosya))
+        kok.after(100, lambda: uyg.arsiv_ac(dosya) if arsiv.arsiv_mi(dosya) else uyg.yukle(dosya))
     kok.mainloop()
     return 0
 
