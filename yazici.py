@@ -17,6 +17,8 @@ if sys.platform == "win32":
     PD_ALLPAGES = 0x0
     PD_PAGENUMS = 0x2
     PD_NOSELECTION = 0x4
+    PD_NOPAGENUMS = 0x8
+    PD_NOCURRENTPAGE = 0x800000
     PD_COLLATE = 0x10
     PD_RETURNDC = 0x100
     PD_USEDEVMODECOPIESANDCOLLATE = 0x40000
@@ -144,6 +146,66 @@ def pencereyle_yazdir(belge, gecerli, sahip_hwnd, belge_adi, ilerleme=None):
             _k32.GlobalFree(pd.hDevMode)
         if pd.hDevNames:
             _k32.GlobalFree(pd.hDevNames)
+
+
+class TopluYazdirma:
+    """Birden çok belge için yazdırma penceresi bir kez açılır; seçilen yazıcıya her belge
+    ayrı bir iş olarak (kuyrukta kendi adıyla) tüm sayfalarıyla gönderilir.
+    Kullanım:  t = TopluYazdirma.pencereyle(hwnd, belge_sayisi)
+               if t: try: t.bas(belge, ad) ... finally: t.kapat()"""
+
+    def __init__(self, hdc, kopya, devmode=None, devnames=None):
+        self.hdc = hdc
+        self.kopya = max(1, kopya)
+        self._devmode = devmode
+        self._devnames = devnames
+
+    @classmethod
+    def pencereyle(cls, sahip_hwnd, belge_sayisi):
+        _ole.CoInitializeEx(None, 0x2)
+        pd = PRINTDLGEXW()
+        pd.lStructSize = ctypes.sizeof(PRINTDLGEXW)
+        pd.hwndOwner = sahip_hwnd
+        # Sayfa aralığı ve "geçerli sayfa" kapalı: her belge tümüyle basılır
+        pd.Flags = (PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS | PD_NOCURRENTPAGE
+                    | PD_USEDEVMODECOPIESANDCOLLATE | PD_COLLATE)
+        pd.nMinPage = 1
+        pd.nMaxPage = max(1, belge_sayisi)
+        pd.nCopies = 1
+        pd.nStartPage = START_PAGE_GENERAL
+        hr = _comdlg.PrintDlgExW(ctypes.byref(pd))
+        if hr != 0:
+            raise YazdirmaHatasi("Yazdırma penceresi açılamadı (hata 0x%08X, %d)."
+                                 % (hr & 0xFFFFFFFF, _comdlg.CommDlgExtendedError()))
+        if pd.dwResultAction != PD_RESULT_PRINT or not pd.hDC:
+            if pd.hDC:
+                _gdi.DeleteDC(pd.hDC)
+            for h in (pd.hDevMode, pd.hDevNames):
+                if h:
+                    _k32.GlobalFree(h)
+            return None
+        return cls(pd.hDC, pd.nCopies, pd.hDevMode, pd.hDevNames)
+
+    @classmethod
+    def yaziciyla(cls, yazici_adi):
+        """Pencere açmadan (sınama için)."""
+        hdc = _gdi.CreateDCW("WINSPOOL", yazici_adi, None, None)
+        if not hdc:
+            raise YazdirmaHatasi("Yazıcı bulunamadı: %s" % yazici_adi)
+        return cls(hdc, 1)
+
+    def bas(self, belge, belge_adi, cikti=None, ilerleme=None):
+        sayfalar = list(range(belge.sayfa_sayisi())) * self.kopya
+        return sayfalari_bas(self.hdc, belge, sayfalar, belge_adi, cikti=cikti, ilerleme=ilerleme)
+
+    def kapat(self):
+        if self.hdc:
+            _gdi.DeleteDC(self.hdc)
+            self.hdc = None
+        for h in (self._devmode, self._devnames):
+            if h:
+                _k32.GlobalFree(h)
+        self._devmode = self._devnames = None
 
 
 def dogrudan_yazdir(belge, yazici_adi, sayfalar=None, belge_adi="Belge", cikti=None, ilerleme=None):

@@ -20,6 +20,10 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
 - Açık sayfayı PNG, JPG ya da TIFF olarak kaydedin.
 - Yazdırın: Windows'un yazdırma penceresi açılır; yazıcıyı, **tüm sayfaları, geçerli sayfayı ya da
   "1-3, 5" gibi sayfaları** ve kopya sayısını seçersiniz. Belge PDF'e çevrilmeden doğrudan yazıcıya gider.
+- **Arşivdeki belgeleri topluca yazdırın:** soldaki listede her belgenin yanında işaret kutusu var
+  (hepsi işaretli gelir). "İşaretli N belgeyi yazdır" ile yazıcıyı bir kez seçersiniz; işaretli bütün
+  belgeler (PDF, TIFF, UDF, resim; iç arşivlerdekiler dahil) tüm sayfalarıyla sırayla yazıcıya gider.
+  Kutuya tıklayarak ya da Boşluk tuşuyla işaret kaldırılır; "Tümü" / "Hiçbiri" düğmeleri de var.
 - Arşivdeki görüntülenemeyen dosyaları "Seçileni kaydet…" ile bilgisayara çıkarın.
 
 Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,

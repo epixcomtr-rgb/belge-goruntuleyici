@@ -8,6 +8,7 @@ Kullanım:
   BelgeGoruntuleyici.exe --pdf <giriş> [çıkış]
   BelgeGoruntuleyici.exe --selftest <dosyalar...> [--sifre X] -> selftest_raporu.txt
   BelgeGoruntuleyici.exe --yazdir-test <dosya> <yazıcı> <çıktı> -> yazdir_raporu.txt
+  BelgeGoruntuleyici.exe --yazdir-toplu-test <arşiv> <yazıcı> <klasör> [--sifre X] -> toplu_yazdir_raporu.txt
 """
 import os
 import sys
@@ -72,6 +73,8 @@ class Uygulama:
         self.panel = None
         self._panel_gorunur = False
         self._secim_zamanlayici = None
+        self._isaretli = set()          # toplu yazdırma için işaretli belge düğümleri
+        self._yazdiriyor = False
 
         kok.title(PROGRAM)
         kok.geometry("%dx%d" % (int(1220 * min(self.olcek, 1.25)), int(820 * min(self.olcek, 1.25))))
@@ -439,6 +442,16 @@ class Uygulama:
         self.panel_baslik = ttk.Label(ust, text="", font=("Segoe UI", 10, "bold"))
         self.panel_baslik.pack(side="left", fill="x", expand=True)
         ttk.Button(ust, text="✕", width=3, command=self.arsivi_kapat).pack(side="right")
+        self._kutu_resimleri()
+        yaz = ttk.Frame(p)
+        yaz.pack(side="bottom", fill="x", pady=(6, 0))
+        ust_yaz = ttk.Frame(yaz)
+        ust_yaz.pack(side="top", fill="x")
+        ttk.Label(ust_yaz, text="İşaretle:", foreground="#666").pack(side="left")
+        ttk.Button(ust_yaz, text="Tümü", width=7, command=lambda: self.tumunu_isaretle(True)).pack(side="left", padx=(6, 2))
+        ttk.Button(ust_yaz, text="Hiçbiri", width=8, command=lambda: self.tumunu_isaretle(False)).pack(side="left")
+        self.toplu_dugme = ttk.Button(yaz, text="İşaretli belgeleri yazdır", command=self.isaretlileri_yazdir)
+        self.toplu_dugme.pack(side="top", fill="x", pady=(6, 0))
         alt = ttk.Frame(p)
         alt.pack(side="bottom", fill="x", pady=(6, 0))
         ttk.Button(alt, text="Seçileni kaydet…", command=self.secileni_kaydet).pack(side="left")
@@ -462,6 +475,8 @@ class Uygulama:
         self.agac.bind("<<TreeviewOpen>>", self._agac_acildi)
         self.agac.bind("<Double-1>", self._agac_cift)
         self.agac.bind("<Return>", self._agac_cift)
+        self.agac.bind("<Button-1>", self._agac_tiklandi)
+        self.agac.bind("<space>", self._bosluk_tusu)
         self.panel = p
 
     def _paneli_goster(self):
@@ -492,6 +507,7 @@ class Uygulama:
         self._arsivler = []
         self.dugumler.clear()
         self._cikarilan.clear()
+        self._isaretli.clear()
 
     def arsivi_kapat(self):
         if self._belge_arsivden and self.belge is not None:
@@ -588,14 +604,18 @@ class Uygulama:
                     tur, etiket = "arsiv", ("arsiv",)
                 else:
                     tur, etiket = "diger", ("desteksiz",)
-                metin = ad + ("  🔒" if giris.sifreli else "")
+                metin = (" " if tur == "belge" else "") + ad + ("  🔒" if giris.sifreli else "")
+                secenek = {"image": self._kutu_var} if tur == "belge" else {}
                 iid = self.agac.insert(ebeveyn, "end", text=metin, values=(self._boyut_metni(giris.boyut),),
-                                       tags=etiket)
+                                       tags=etiket, **secenek)
                 self.dugumler[iid] = (a, giris, tur)
+                if tur == "belge":
+                    self._isaretli.add(iid)
                 if tur == "arsiv":
                     # Açılınca içi okunacak: genişletme oku görünsün diye boş bir alt düğüm
                     self.agac.insert(iid, "end", text="…", tags=("yer_tutucu",))
         ekle(ust, agac, "", 0)
+        self._yazdir_dugmesini_guncelle()
         return sayac[0], sayac[1]
 
     def _ilk_belge(self, ust):
@@ -707,8 +727,187 @@ class Uygulama:
         self.agac.item(iid, open=True)
         return True
 
+    # ------------------------------------------------------------------ toplu yazdırma
+    def _kutu_resimleri(self):
+        from PIL import Image, ImageDraw, ImageTk
+        b = max(14, int(round(16 * self.olcek)))
+        k = 4
+        resimler = []
+        for isaretli in (True, False):
+            im = Image.new("RGBA", (b * k, b * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            kenar = [k, k, b * k - k - 1, b * k - k - 1]
+            if isaretli:
+                d.rounded_rectangle(kenar, radius=3 * k, fill=(15, 118, 110, 255))
+                d.line([(int(b * k * .27), int(b * k * .52)), (int(b * k * .43), int(b * k * .68)),
+                        (int(b * k * .74), int(b * k * .34))], fill=(255, 255, 255, 255), width=int(2.2 * k), joint="curve")
+            else:
+                d.rounded_rectangle(kenar, radius=3 * k, fill=(255, 255, 255, 255), outline=(120, 128, 140, 255),
+                                    width=int(1.5 * k))
+            resimler.append(ImageTk.PhotoImage(im.resize((b, b), Image.LANCZOS)))
+        self._kutu_var, self._kutu_yok = resimler
+
+    def _isaret_ayarla(self, iid, isaretli):
+        if self.dugumler.get(iid, (None, None, None))[2] != "belge":
+            return
+        if isaretli:
+            self._isaretli.add(iid)
+        else:
+            self._isaretli.discard(iid)
+        self.agac.item(iid, image=self._kutu_var if isaretli else self._kutu_yok)
+
+    def _alt_belgeler(self, iid):
+        """Düğüm ve altındaki bütün belge düğümleri (ağaç sırasıyla)."""
+        sonuc = []
+        if self.dugumler.get(iid, (None, None, None))[2] == "belge":
+            sonuc.append(iid)
+        for c in self.agac.get_children(iid):
+            sonuc += self._alt_belgeler(c)
+        return sonuc
+
+    def _agac_tiklandi(self, olay):
+        """İşaret kutusuna tıklanınca işareti değiştir; satırı seçme ve belgeyi açma."""
+        if "image" not in str(self.agac.identify_element(olay.x, olay.y)):
+            return None
+        iid = self.agac.identify_row(olay.y)
+        if iid and self.dugumler.get(iid, (None, None, None))[2] == "belge":
+            self._isaret_ayarla(iid, iid not in self._isaretli)
+            self._yazdir_dugmesini_guncelle()
+            return "break"
+        return None
+
+    def _bosluk_tusu(self, _olay=None):
+        secim = self.agac.selection()
+        if not secim:
+            return "break"
+        hepsi = [b for i in secim for b in self._alt_belgeler(i)]
+        if hepsi:
+            yeni = not all(b in self._isaretli for b in hepsi)
+            for b in hepsi:
+                self._isaret_ayarla(b, yeni)
+            self._yazdir_dugmesini_guncelle()
+        return "break"
+
+    def tumunu_isaretle(self, isaretli):
+        if not self._panel_gorunur:
+            return
+        for b in self._alt_belgeler(""):
+            self._isaret_ayarla(b, isaretli)
+        self._yazdir_dugmesini_guncelle()
+
+    def _acilmamis_mi(self, iid):
+        try:
+            cocuk = self.agac.get_children(iid)
+        except Exception:
+            return False
+        return len(cocuk) == 1 and "yer_tutucu" in self.agac.item(cocuk[0], "tags")
+
+    def _yazdir_dugmesini_guncelle(self):
+        if self.panel is None:
+            return
+        n = len(self._isaretli)
+        ic_arsiv = any(t == "arsiv" and self._acilmamis_mi(i) for i, (_a, _g, t) in self.dugumler.items())
+        if n:
+            metin = "İşaretli %d belgeyi yazdır%s" % (n, " (+ iç arşivler)" if ic_arsiv else "")
+        elif ic_arsiv:
+            metin = "İç arşivlerdeki belgeleri yazdır"
+        else:
+            metin = "Yazdırmak için belge işaretleyin"
+        self.toplu_dugme.configure(text=metin)
+        self.toplu_dugme.state(["!disabled"] if (n or ic_arsiv) and not self._yazdiriyor else ["disabled"])
+
+    def isaretlileri_yazdir(self):
+        """İşaretli bütün belgeleri tek yazdırma penceresiyle, her biri tüm sayfalarıyla yazdırır."""
+        from tkinter import messagebox
+        if self._yazdiriyor or not self._panel_gorunur:
+            return
+        # Açılmamış iç arşivleri aç ki içlerindeki belgeler de listeye girsin (işaretli gelirler)
+        for iid, (_a, _g, tur) in list(self.dugumler.items()):
+            if tur == "arsiv" and self._acilmamis_mi(iid):
+                self.ic_arsivi_ac(iid)
+        sira = [b for b in self._alt_belgeler("") if b in self._isaretli]
+        self._yazdir_dugmesini_guncelle()
+        if not sira:
+            messagebox.showinfo(PROGRAM, "Yazdırılacak belge işaretli değil.", parent=self.kok)
+            return
+        if not yazici.destekleniyor():
+            messagebox.showinfo(PROGRAM, "Toplu yazdırma yalnızca Windows'ta çalışır.", parent=self.kok)
+            return
+        try:
+            is_ = yazici.TopluYazdirma.pencereyle(yazici.pencere_kolu(self.kok), len(sira))
+        except Exception as e:
+            messagebox.showerror(PROGRAM, "Yazdırma başlatılamadı.\n\n%s" % e, parent=self.kok)
+            return
+        if is_ is None:
+            return
+        basarili, sayfa, hatalar = self._toplu_bas(is_, sira)
+        ozet = "%d belge (%d sayfa) yazıcıya gönderildi." % (basarili, sayfa)
+        self.durum.configure(text=ozet)
+        if hatalar:
+            messagebox.showwarning(PROGRAM, ozet + "\n\nYazdırılamayanlar:\n" + "\n".join(hatalar[:15]),
+                                   parent=self.kok)
+        else:
+            messagebox.showinfo(PROGRAM, ozet, parent=self.kok)
+
+    def _toplu_bas(self, is_, sira, sessiz=False, sifre=None, cikti_klasoru=None):
+        """Belgeleri sırayla yazdırır; biri yazdırılamazsa diğerlerine devam eder.
+        Dönüş: (yazdırılan belge, toplam sayfa, hata listesi)."""
+        self._yazdiriyor = True
+        self._yazdir_dugmesini_guncelle()
+        self.kok.configure(cursor="watch")
+        basarili, sayfa, hatalar = 0, 0, []
+        try:
+            for n, iid in enumerate(sira):
+                _a, giris, _t = self.dugumler[iid]
+                try:
+                    belge = self._toplu_icin_ac(iid, sessiz=sessiz, sifre=sifre)
+                    if belge is None:
+                        hatalar.append("%s: şifre girilmedi" % giris.ad)
+                        continue
+                    try:
+                        def ilerleme(s, toplam, n=n, ad=giris.ad):
+                            self.durum.configure(text="Yazdırılıyor: belge %d / %d — %s (sayfa %d / %d)"
+                                                 % (n + 1, len(sira), ad, min(s + 1, toplam), toplam))
+                            self.kok.update()
+                        cikti = None
+                        if cikti_klasoru:
+                            cikti = os.path.join(cikti_klasoru, "%02d_%s.pdf" % (n + 1, arsiv._guvenli_ad(giris.ad)))
+                        sayfa += is_.bas(belge, giris.ad, cikti=cikti, ilerleme=ilerleme)
+                        basarili += 1
+                    finally:
+                        belge.kapat()
+                except Exception as e:
+                    hatalar.append("%s: %s" % (giris.ad, e))
+        finally:
+            is_.kapat()
+            self._yazdiriyor = False
+            self.kok.configure(cursor="")
+            self._yazdir_dugmesini_guncelle()
+        return basarili, sayfa, hatalar
+
+    def _toplu_icin_ac(self, iid, sessiz=False, sifre=None):
+        """Arşivdeki belgeyi yazdırmak için ayrı bir belge nesnesi olarak açar (görüntülenen belge değişmez)."""
+        yol = self._cikar(iid, sessiz=sessiz)
+        if not yol:
+            return None
+        yanlis = False
+        while True:
+            try:
+                return belgeler.ac(yol, sifre=sifre)
+            except belgeler.SifreGerekli as e:
+                if sessiz:
+                    raise
+                sifre = self._sifre_sor("“%s” şifreli. Şifreyi yazın:" % self.dugumler[iid][1].ad, e.yanlis or yanlis)
+                if sifre is None:
+                    return None
+                yanlis = True
+
     def _agac_cift(self, _olay=None):
         from tkinter import messagebox
+        # İşaret kutusuna hızlı iki tıklama Tk'de çift tıklama sayılır: yine işareti değiştir
+        if _olay is not None and getattr(_olay, "x", None) is not None and getattr(_olay, "num", None) == 1:
+            if self._agac_tiklandi(_olay) == "break":
+                return "break"
         secim = self.agac.selection()
         if not secim:
             return
@@ -1059,6 +1258,15 @@ def _arsivi_sina(kok, uyg, yol, sifre):
             belge += 1
             sayfa += uyg.belge.sayfa_sayisi()
         bekleyen = list(uyg.agac.get_children(iid)) + bekleyen
+    # Toplu yazdırma işaretleri: her belge işaretli gelmeli; Hiçbiri / Tümü çalışmalı
+    if len(uyg._isaretli) != belge:
+        raise RuntimeError("işaretli belge %d, açılan belge %d" % (len(uyg._isaretli), belge))
+    uyg.tumunu_isaretle(False)
+    if uyg._isaretli:
+        raise RuntimeError("Hiçbiri sonrası %d işaretli kaldı" % len(uyg._isaretli))
+    uyg.tumunu_isaretle(True)
+    if len(uyg._isaretli) != belge:
+        raise RuntimeError("Tümü sonrası %d / %d işaretli" % (len(uyg._isaretli), belge))
     return belge, sayfa
 
 
@@ -1166,6 +1374,47 @@ def yazdir_testi(argv):
     return kod
 
 
+def toplu_yazdir_testi(argv):
+    """--yazdir-toplu-test <arşiv> <yazıcı> <çıktı klasörü> [--sifre X]: arşivdeki bütün belgeleri
+    (iç arşivler dahil) pencere açmadan tek seferde yazdırır; her belge klasöre ayrı dosya olarak düşer."""
+    sifre = None
+    if "--sifre" in argv:
+        k = argv.index("--sifre")
+        sifre = argv[k + 1] if k + 1 < len(argv) else ""
+        argv = argv[:k] + argv[k + 2:]
+    rapor = ["%s %s - toplu yazdırma sınaması" % (PROGRAM, belgeler.SURUM)]
+    kod = 0
+    import tkinter as tk
+    kok = tk.Tk()
+    kok.withdraw()
+    uyg = Uygulama(kok)
+    try:
+        if len(argv) < 3:
+            raise RuntimeError("Kullanım: --yazdir-toplu-test <arşiv> <yazıcı> <klasör> [--sifre X]")
+        os.makedirs(argv[2], exist_ok=True)
+        uyg.arsiv_ac(argv[0], sifre=sifre, sessiz=True)
+        for iid, (_a, _g, tur) in list(uyg.dugumler.items()):
+            if tur == "arsiv" and uyg._acilmamis_mi(iid):
+                uyg.ic_arsivi_ac(iid, sifre=sifre, sessiz=True)
+        sira = [b for b in uyg._alt_belgeler("") if b in uyg._isaretli]
+        is_ = yazici.TopluYazdirma.yaziciyla(argv[1])
+        n, sayfa, hatalar = uyg._toplu_bas(is_, sira, sessiz=True, sifre=sifre, cikti_klasoru=os.path.abspath(argv[2]))
+        rapor.append("TOPLU: %d belge, %d sayfa, %d hata" % (n, sayfa, len(hatalar)))
+        rapor += ["HATA: %s" % h for h in hatalar]
+        if hatalar:
+            kod = 1
+    except Exception as e:
+        kod = 1
+        rapor.append("HATA: %s" % e)
+        rapor.append(traceback.format_exc())
+    finally:
+        uyg.kapat()
+    with open("toplu_yazdir_raporu.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(rapor) + "\n")
+    belgeler._yaz("\n".join(rapor))
+    return kod
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     kod = belgeler.cli(argv)
@@ -1173,6 +1422,9 @@ def main(argv=None):
         return kod
     if argv and argv[0] == "--yazdir-test":
         return yazdir_testi(argv[1:])
+    if argv and argv[0] == "--yazdir-toplu-test":
+        dpi_farkindaligi()
+        return toplu_yazdir_testi(argv[1:])
 
     dpi_farkindaligi()
     import tkinter as tk
