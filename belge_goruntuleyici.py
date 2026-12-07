@@ -19,6 +19,7 @@ import tempfile
 import time
 import traceback
 
+import arama
 import arsiv
 import baski
 import belgeler
@@ -178,6 +179,7 @@ class Uygulama:
         dugme("⟲", lambda: self.dondur(-90), anahtar="sol", gen=3)
         dugme("⟳", lambda: self.dondur(90), anahtar="sag", gen=3)
         ayirac()
+        dugme("Bul", self.bul_ac, anahtar="bul", gen=5)
         dugme("Kırp", self.kirp_modu_degistir, anahtar="kirp", gen=5)
         dugme("Ekran görüntüsü", self.ekran_goruntusu, anahtar="ekran")
 
@@ -221,6 +223,10 @@ class Uygulama:
         bag.pack(side="right")
         bag.bind("<Button-1>", lambda e: self.epix_ac())
         ttk.Label(cubuk, text="Sürüm %s  ·  " % belgeler.SURUM, foreground="#777").pack(side="right")
+        ttk.Label(cubuk, text="  ·  ", foreground="#777").pack(side="right")
+        hk = ttk.Label(cubuk, text="Hakkımızda", foreground="#0f6cbd", cursor="hand2", font=bag_font)
+        hk.pack(side="right")
+        hk.bind("<Button-1>", lambda e: self.hakkimizda())
         self.durum = ttk.Label(cubuk, text="")
         self.durum.pack(side="left", fill="x", expand=True)
 
@@ -249,6 +255,9 @@ class Uygulama:
         k.bind_all("<F11>", lambda e: self._tam_ekran())
         k.bind_all("<Escape>", lambda e: self._esc())
         k.bind_all("<Control-k>", lambda e: self.kirp_modu_degistir())
+        k.bind_all("<Control-f>", lambda e: self.bul_ac())
+        k.bind_all("<F3>", lambda e: self.bul_sonraki())
+        k.bind_all("<Shift-F3>", lambda e: self.bul_onceki())
         k.bind_all("<Control-g>", lambda e: self.ekran_goruntusu())
 
     def _odak_disinda(self, olay, islem):
@@ -316,6 +325,10 @@ class Uygulama:
         if self.belge is not None:
             self.belge.kapat()
         self.belge = yeni
+        # Eski belgenin yerleşimi ve araması yeni belgeye taşınmasın (eski "geçerli sayfa"
+        # yeni belgede olmayabilir: 6 sayfalıktan 1 sayfalığa geçince çöküyordu)
+        self.yerlesim = []
+        self._arama = None
         self._belge_arsivden = arsivden
         if not arsivden:
             self._son_klasor = os.path.dirname(os.path.abspath(yol))
@@ -333,6 +346,8 @@ class Uygulama:
         self.tuval.xview_moveto(0)
         self._gorunenleri_ciz()
         self._durumu_guncelle()
+        if getattr(self, "_bul_gorunur", False):
+            self.kok.after(20, self.aramayi_baslat)
         if self.belge.uyari and not sessiz:
             self.kok.after(50, lambda u=self.belge.uyari: messagebox.showwarning(
                 PROGRAM, "Belgenin bir kısmı okunamadı.\n\n%s" % u, parent=self.kok))
@@ -1236,6 +1251,8 @@ class Uygulama:
         if self.belge.uyari != getattr(self, "_son_uyari", None):
             self._son_uyari = self.belge.uyari
             self._durumu_guncelle()
+        if getattr(self, "_arama", None) is not None:
+            self._vurgulari_ciz()
 
     # ------------------------------------------------------------------ gezinme
     def gecerli_sayfa(self):
@@ -1304,10 +1321,264 @@ class Uygulama:
         self.tuval.scan_dragto(olay.x, olay.y, gain=1)
         self._kaydirma_sonrasi()
 
+    # ------------------------------------------------------------------ bul (Ctrl+F)
+    def _bul_cubugu_kur(self):
+        if getattr(self, "bul_cubugu", None) is not None:
+            return
+        tk, ttk = self.tk, self.ttk
+        c = ttk.Frame(self.kok, padding=(8, 3))
+        ttk.Label(c, text="Bul:").pack(side="left")
+        self.bul_degiskeni = tk.StringVar()
+        self.bul_girisi = ttk.Entry(c, textvariable=self.bul_degiskeni, width=32)
+        self.bul_girisi.pack(side="left", padx=(6, 4))
+        self.bul_girisi.bind("<KeyRelease>", self._bul_yazildi)
+        self.bul_girisi.bind("<Return>", lambda e: (self.bul_sonraki(), "break")[1])
+        self.bul_girisi.bind("<Shift-Return>", lambda e: (self.bul_onceki(), "break")[1])
+        self.bul_girisi.bind("<Escape>", lambda e: (self.bul_kapat(), "break")[1])
+        ttk.Button(c, text="▲ Önceki", command=self.bul_onceki).pack(side="left", padx=2)
+        ttk.Button(c, text="▼ Sonraki", command=self.bul_sonraki).pack(side="left", padx=2)
+        self.harf_duyarli = tk.BooleanVar(value=False)
+        ttk.Checkbutton(c, text="Büyük/küçük harf duyarlı", variable=self.harf_duyarli,
+                        command=self.aramayi_baslat).pack(side="left", padx=(10, 0))
+        self.bul_bilgi = ttk.Label(c, text="", foreground="#666")
+        self.bul_bilgi.pack(side="left", padx=(12, 0))
+        ttk.Button(c, text="✕", width=3, command=self.bul_kapat).pack(side="right")
+        self.bul_cubugu = c
+        self._bul_gorunur = False
+        self._arama = None
+        self._arama_no = -1
+        self._arama_sayfalari = {}
+        self._bul_zaman = None
+
+    def bul_ac(self):
+        if not self.belge:
+            return
+        self._bul_cubugu_kur()
+        if not self._bul_gorunur:
+            self.bul_cubugu.pack(side="top", fill="x", before=self.bolme)
+            self._bul_gorunur = True
+        self.bul_girisi.focus_set()
+        self.bul_girisi.select_range(0, "end")
+        if not arama.aranabilir_mi(self.belge):
+            self.bul_bilgi.configure(text="Bu belgede aranabilir metin yok (taranmış resim).", foreground="#b00020")
+
+    def bul_kapat(self):
+        if getattr(self, "_bul_gorunur", False):
+            self.bul_cubugu.pack_forget()
+            self._bul_gorunur = False
+        self._arama = None
+        self._arama_no = -1
+        self.tuval.delete("vurgu")
+        self.tuval.focus_set()
+
+    def _bul_yazildi(self, olay=None):
+        if olay is not None and olay.keysym in ("Return", "Escape", "Shift_L", "Shift_R", "F3"):
+            return
+        if self._bul_zaman is not None:
+            try:
+                self.kok.after_cancel(self._bul_zaman)
+            except Exception:
+                pass
+        self._bul_zaman = self.kok.after(250, self.aramayi_baslat)
+
+    def aramayi_baslat(self, senkron=False):
+        self._bul_zaman = None
+        self.tuval.delete("vurgu")
+        if not self.belge or not getattr(self, "_bul_gorunur", False):
+            return
+        sorgu = self.bul_degiskeni.get()
+        if not arama.aranabilir_mi(self.belge):
+            self._arama = None
+            self.bul_bilgi.configure(text="Bu belgede aranabilir metin yok (taranmış resim).", foreground="#b00020")
+            return
+        if not sorgu.strip():
+            self._arama = None
+            self.bul_bilgi.configure(text="")
+            return
+        self._arama = arama.Arama(self.belge, sorgu, harf_duyarli=self.harf_duyarli.get())
+        self._arama_no = -1
+        self._arama_sayfalari = {}
+        self._arama_bas_sayfa = self.gecerli_sayfa()
+        if senkron:
+            self._arama.hepsi()
+            self._arama_sonuclari_isle()
+        else:
+            self._arama_ilerle(self._arama)
+
+    def _arama_ilerle(self, a):
+        if a is not self._arama:
+            return          # yeni arama başladı
+        a.adim(8)
+        self._arama_sonuclari_isle()
+        if not a.bitti:
+            self.kok.after(1, lambda: self._arama_ilerle(a))
+
+    def _arama_sonuclari_isle(self):
+        a = self._arama
+        for no in range(sum(len(v) for v in self._arama_sayfalari.values()), len(a.sonuclar)):
+            self._arama_sayfalari.setdefault(a.sonuclar[no][0], []).append(no)
+        if self._arama_no < 0 and a.sonuclar:
+            # Bulunduğunuz sayfadan sonraki ilk sonuca git (yoksa ilkine, arama bitince)
+            sonraki = next((n for n, s in enumerate(a.sonuclar) if s[0] >= self._arama_bas_sayfa), None)
+            if sonraki is not None or a.bitti:
+                self._sonuca_git(sonraki if sonraki is not None else 0)
+        self._bul_bilgisini_yaz()
+        self._vurgulari_ciz()
+
+    def _bul_bilgisini_yaz(self):
+        a = self._arama
+        if a is None:
+            return
+        n = len(a.sonuclar)
+        if not a.bitti:
+            metin, renk = "Aranıyor… sayfa %d / %d · %d sonuç" % (a.sayfa, self.belge.sayfa_sayisi(), n), "#666"
+        elif n:
+            metin, renk = "%d / %d" % (self._arama_no + 1, n), "#0f766e"
+        elif not a.metin_var:
+            metin, renk = "Bu belgede aranabilir metin yok (taranmış resim).", "#b00020"
+        else:
+            metin, renk = "Bulunamadı.", "#b00020"
+        self.bul_bilgi.configure(text=metin, foreground=renk)
+
+    def bul_sonraki(self):
+        self._bul_adim(1)
+
+    def bul_onceki(self):
+        self._bul_adim(-1)
+
+    def _bul_adim(self, yon):
+        if not getattr(self, "_bul_gorunur", False):
+            self.bul_ac()
+            return
+        a = self._arama
+        if a is None or a.sorgu != arama.sorguyu_duzle(self.bul_degiskeni.get(), self.harf_duyarli.get()):
+            self.aramayi_baslat()
+            return
+        if not a.sonuclar:
+            return
+        self._sonuca_git((self._arama_no + yon) % len(a.sonuclar))
+
+    def _kutuyu_ekrana(self, i, kutu, olcek):
+        """Döndürülmemiş sayfa görüntüsündeki kutuyu tuval koordinatına çevirir."""
+        g, y = self.belge.sayfa_boyutu(i)
+        wu, hu = int(round(g * olcek)), int(round(y * olcek))
+        x0, y0, x1, y1 = kutu
+        noktalar = [(x0, y0), (x1, y1)]
+        d = self.donus
+        if d == 90:
+            noktalar = [(hu - py, px) for px, py in noktalar]
+        elif d == 180:
+            noktalar = [(wu - px, hu - py) for px, py in noktalar]
+        elif d == 270:
+            noktalar = [(py, wu - px) for px, py in noktalar]
+        px, py, pg, ph = self.yerlesim[i]
+        xs = [p[0] for p in noktalar]
+        ys = [p[1] for p in noktalar]
+        return (px + min(xs), py + min(ys), px + max(xs), py + max(ys))
+
+    def _sonuca_git(self, no):
+        a = self._arama
+        if a is None or not (0 <= no < len(a.sonuclar)):
+            return
+        self._arama_no = no
+        i = a.sonuclar[no][0]
+        olcek = self.zoom * self.ekran_dpi / 72.0
+        kutular = [self._kutuyu_ekrana(i, k, olcek) for k in a.kutular(no, olcek)]
+        if kutular:
+            x0 = min(k[0] for k in kutular)
+            y0 = min(k[1] for k in kutular)
+            gor_y = self.tuval.canvasy(0)
+            yuk = self.tuval.winfo_height()
+            if not (gor_y + 30 <= y0 <= gor_y + yuk - 60):
+                self.tuval.yview_moveto(max(0.0, (y0 - yuk / 3.0) / float(self.tuval_yuk)))
+            gor_x = self.tuval.canvasx(0)
+            gen = self.tuval.winfo_width()
+            if not (gor_x <= x0 <= gor_x + gen - 40):
+                self.tuval.xview_moveto(max(0.0, (x0 - gen / 3.0) / float(self.tuval_gen)))
+        else:
+            self.sayfaya_git(i)
+        self._kaydirma_sonrasi()
+        self._bul_bilgisini_yaz()
+        self._vurgulari_ciz()
+
+    def _vurgulari_ciz(self):
+        t = self.tuval
+        t.delete("vurgu")
+        a = getattr(self, "_arama", None)
+        if a is None or not a.sonuclar or not self.belge:
+            return
+        olcek = self.zoom * self.ekran_dpi / 72.0
+        for i in self._gorunur_sayfalar():
+            for no in self._arama_sayfalari.get(i, []):
+                for k in a.kutular(no, olcek):
+                    x0, y0, x1, y1 = self._kutuyu_ekrana(i, k, olcek)
+                    if no == self._arama_no:
+                        t.create_rectangle(x0 - 2, y0 - 2, x1 + 2, y1 + 2, outline="#ff6d00", width=3, tags="vurgu")
+                    else:
+                        t.create_rectangle(x0, y0, x1, y1, fill="#ffd400", stipple="gray50", outline="#e0b000",
+                                           tags="vurgu")
+
+    # ------------------------------------------------------------------ hakkımızda
+    def hakkimizda(self):
+        tk, ttk = self.tk, self.ttk
+        import webbrowser
+        p = tk.Toplevel(self.kok)
+        p.withdraw()
+        p.title("Hakkımızda")
+        p.transient(self.kok)
+        p.resizable(False, False)
+        bas = tk.Frame(p, background="#0e2a31", padx=24, pady=18)
+        bas.pack(fill="x")
+        if self._logo_buyuk is not None:
+            tk.Label(bas, image=self._logo_buyuk, background="#0e2a31").pack(side="left")
+        sag = tk.Frame(bas, background="#0e2a31")
+        sag.pack(side="left", padx=(18, 0))
+        tk.Label(sag, text=PROGRAM, font=("Segoe UI", 15, "bold"), fg="#ffffff", bg="#0e2a31").pack(anchor="w")
+        tk.Label(sag, text="Sürüm %s · ücretsiz, kurulumsuz, internetsiz" % belgeler.SURUM, fg="#b7cac6",
+                 bg="#0e2a31", font=("Segoe UI", 9)).pack(anchor="w")
+        g = ttk.Frame(p, padding=(24, 16, 24, 18))
+        g.pack(fill="both", expand=True)
+        ttk.Label(g, text="Epix kimdir?", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        ttk.Label(g, wraplength=int(470 * min(self.olcek, 1.3)), justify="left", text=(
+            "Epix, işletmeler için yazılım geliştiren bir yazılım evi. Web, mobil ve yapay zekâ alanında; "
+            "işletmelerin günlük işini kolaylaştıran ürünler yapıyoruz: barkodlu satış ve stok için Epix Market, "
+            "Ön Muhasebe, QR Menü, e-ticaret siteleri, yapay zekâ asistanı EpixAI, Yurt Yönetim Sistemi, "
+            "Kurs Takip ve daha fazlası.\n\n"
+            "Belge Görüntüleyici de bunlardan biri. UDF, PDF ve TIFF'i tek yerde açmak, arşivlerin içine bakmak ve "
+            "rahatça yazdırmak için yaptık; ücretsiz kullanabilirsiniz.")).pack(anchor="w", pady=(6, 12))
+
+        def baglanti(metin, adres):
+            l = ttk.Label(g, text=metin, foreground="#0f6cbd", cursor="hand2")
+            l.pack(anchor="w", pady=1)
+            l.bind("<Button-1>", lambda e: webbrowser.open(adres))
+        ttk.Label(g, text="Bize ulaşın", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+        baglanti("Web sitesi: www.epix.tr", EPIX_ADRES)
+        baglanti("E-posta: hello@epix.tr", "mailto:hello@epix.tr")
+        baglanti("WhatsApp: 0541 119 37 49", "https://wa.me/905411193749")
+        ttk.Label(g, text="Bir belge düzgün açılmazsa ya da bir özellik isterseniz yazın.", foreground="#666").pack(
+            anchor="w", pady=(6, 0))
+        ttk.Separator(g).pack(fill="x", pady=12)
+        ttk.Label(g, wraplength=int(470 * min(self.olcek, 1.3)), justify="left", foreground="#777",
+                  font=("Segoe UI", 8), text=(
+                      "Kullanılan açık kaynak bileşenler: Python, PDFium (Google), Pillow, ReportLab, "
+                      "7-Zip (Igor Pavlov; GNU LGPL + unRAR lisansı, metni programın klasöründe).")).pack(anchor="w")
+        ttk.Button(g, text="Kapat", command=p.destroy).pack(anchor="e", pady=(12, 0))
+        p.bind("<Escape>", lambda e: p.destroy())
+        p.update_idletasks()
+        x = self.kok.winfo_rootx() + (self.kok.winfo_width() - p.winfo_reqwidth()) // 2
+        y = self.kok.winfo_rooty() + (self.kok.winfo_height() - p.winfo_reqheight()) // 3
+        p.geometry("+%d+%d" % (max(0, x), max(0, y)))
+        p.deiconify()
+        p.focus_set()
+        self._hakkimizda_penceresi = p
+        return p
+
     # ------------------------------------------------------------------ kırp ve ekran görüntüsü
     def _esc(self):
         if self._kirp_modu:
             self.kirp_modu_degistir(False)
+        elif getattr(self, "_bul_gorunur", False):
+            self.bul_kapat()
         else:
             self.kok.attributes("-fullscreen", False)
 
@@ -1871,7 +2142,8 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt", sifre=None):
             uyg.dondur(90); bekle()
             uyg.dondur(-90); bekle()
             uyg.sigdir("genislik"); bekle()
-            uyg.sayfaya_git(0); bekle()
+            # Bir sonraki belge, bu belgenin son sayfasındayken açılacak (eski yerleşim sızmasın)
+            uyg.sayfaya_git(n - 1); bekle()
             hedef = os.path.join(gecici, os.path.splitext(ad)[0] + ".pdf")
             belgeler.pdf_olarak_kaydet(uyg.belge, hedef)
             kontrol = belgeler.ac(hedef)
@@ -1892,6 +2164,33 @@ def selftest(kok, uyg, dosyalar, rapor="selftest_raporu.txt", sifre=None):
             with _I.open(kirpik) as _k:
                 if _k.size != sonuc[0].size:
                     raise RuntimeError("kırpılan dosya farklı boyutta kaydedildi")
+            # Bul: belgenin kendi metninden bir kelime, bir de büyük harfle (Türkçe I kuralı)
+            uyg.bul_ac()
+            if arama.aranabilir_mi(uyg.belge):
+                import re as _re
+                kelimeler = [k for i in range(n) for k in _re.findall(r"[^\W\d_]{4,}", uyg.belge.metin(i))]
+                if kelimeler:
+                    for sorgu in (kelimeler[0], kelimeler[0].upper()):
+                        uyg.bul_degiskeni.set(sorgu)
+                        uyg.aramayi_baslat(senkron=True)
+                        bekle()
+                        a = uyg._arama
+                        if not a or not a.sonuclar or uyg._arama_no < 0:
+                            raise RuntimeError("bul: %r bulunamadı" % sorgu)
+                        i = a.sonuclar[uyg._arama_no][0]
+                        px, py, pg, ph = uyg.yerlesim[i]
+                        ol = uyg.zoom * uyg.ekran_dpi / 72.0
+                        kut = [uyg._kutuyu_ekrana(i, k, ol) for k in a.kutular(uyg._arama_no, ol)]
+                        if not kut or not all(px - 1 <= k[0] and k[2] <= px + pg + 1 and py - 1 <= k[1] and k[3] <= py + ph + 1 for k in kut):
+                            raise RuntimeError("bul: vurgu sayfanın dışında")
+                        if not uyg.tuval.find_withtag("vurgu"):
+                            raise RuntimeError("bul: vurgu çizilmedi")
+            else:
+                uyg.bul_degiskeni.set("deneme")
+                uyg.aramayi_baslat(senkron=True)
+                if "metin yok" not in uyg.bul_bilgi.cget("text"):
+                    raise RuntimeError("bul: resimde 'metin yok' denmedi")
+            uyg.bul_kapat()
             ekran = uyg.ekran_goruntusu(goster=False)
             if ekran is None or ekran.size != (uyg.tuval.winfo_width(), uyg.tuval.winfo_height()):
                 raise RuntimeError("ekran görüntüsü boyutu tutmuyor")

@@ -22,6 +22,9 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
   (resimlerde asıl çözünürlüğünde, PDF ve UDF'de 300 dpi). Farklı kaydedin (PNG, JPG, TIFF, BMP, PDF),
   panoya kopyalayın ya da tek sayfalı bir resimse **asıl dosyanın üzerine kaydedin** (biçimi korunur:
   JPEG yine JPEG, 1 bit faks TIFF yine G4). Esc kırpmadan çıkar.
+- **Bulun (Ctrl+F):** PDF ve UDF içinde metin arayın. Sonuçlar sayfada sarıyla, seçili olan turuncuyla
+  işaretlenir; Enter / F3 sonraki, Shift+Enter / Shift+F3 önceki. Büyük/küçük harf duyarsız aramada
+  I, ı, İ, i aynı sayılır ("asliye" "ASLİYE"yi bulur). Taranmış resimlerde (TIFF, JPG) metin olmadığı için arama yapılamaz.
 - **Ekran görüntüsü (Ctrl+G):** belgenin pencerede görünen kısmını görüntü olarak alır; kaydedin ya da
   panoya kopyalayıp Word, WhatsApp ya da e-postaya yapıştırın.
 - **Yazdırın, önizleyerek:** yazıcı, kopya, **tüm sayfalar / geçerli sayfa / "1-3, 5"**,
@@ -40,7 +43,7 @@ Klasörü USB belleğe ya da masaüstüne kopyalayıp `BelgeGoruntuleyici.exe` i
   klasör açılır. Arşivdeki "../" gibi yollar temizlenir: hiçbir dosya seçtiğiniz klasörün dışına yazılmaz.
   Listede sağ tıkla da çıkarabilirsiniz; tek dosyayı başka adla kaydetmek için "Seçileni kaydet…".
 
-Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+K` kırp, `Ctrl+G` ekran görüntüsü, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
+Kısayollar: `Ctrl+O` aç, `Ctrl+S` PDF kaydet, `Ctrl+F` bul, `Ctrl+K` kırp, `Ctrl+G` ekran görüntüsü, `Ctrl+P` yazdır, `Ctrl` `+`/`-` yakınlaştır,
 `Ctrl+0` genişliğe sığdır, `Ctrl+R` döndür, `PgUp`/`PgDn` sayfa, `F11` tam ekran.
 
 ## Sağ tık → yazdır (birden çok dosya)

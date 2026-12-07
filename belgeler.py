@@ -20,7 +20,7 @@ import udf_okuyucu
 
 Image.MAX_IMAGE_PIXELS = 600_000_000
 
-SURUM = "1.6.0"
+SURUM = "1.7.0"
 
 UZANTILAR = {
     ".pdf": "PDF", ".udf": "UDF",
@@ -135,6 +135,61 @@ class PdfBelge(Belge):
         finally:
             sayfa.close()
         return im
+
+    # ---- metin (arama için)
+    def metin(self, i):
+        """Sayfanın metni; dizin k, PDFium'un k numaralı karakteridir (vurgu konumu için birebir)."""
+        if not hasattr(self, "_metinler"):
+            self._metinler = {}
+        if i not in self._metinler:
+            sayfa = self.doc[i]
+            tp = sayfa.get_textpage()
+            try:
+                n = pdfium_c.FPDFText_CountChars(tp.raw)
+                harfler = []
+                for k in range(max(0, n)):
+                    u = pdfium_c.FPDFText_GetUnicode(tp.raw, k)
+                    harfler.append(" " if (not u or 0xD800 <= u <= 0xDFFF) else chr(u))
+                self._metinler[i] = "".join(harfler)
+            finally:
+                tp.close()
+                sayfa.close()
+        return self._metinler[i]
+
+    def metin_kutulari(self, i, bas, adet, olcek):
+        """[bas, bas+adet) karakterlerinin, goruntu(i, olcek) görüntüsündeki dikdörtgenleri (satır satır)."""
+        import ctypes
+        g, y = self.sayfa_boyutu(i)
+        W, H = max(1, int(round(g * olcek))), max(1, int(round(y * olcek)))
+        sayfa = self.doc[i]
+        tp = sayfa.get_textpage()
+        kutular = []
+        try:
+            dx, dy = ctypes.c_int(), ctypes.c_int()
+
+            def cihaz(px, py):
+                pdfium_c.FPDF_PageToDevice(sayfa.raw, 0, 0, W, H, 0, px, py, ctypes.byref(dx), ctypes.byref(dy))
+                return dx.value, dy.value
+            for k in range(bas, bas + adet):
+                try:
+                    sol, alt, sag, ust = tp.get_charbox(k, loose=True)   # satır yüksekliğinde kutu
+                except Exception:
+                    continue
+                if sag - sol <= 0 and ust - alt <= 0:
+                    continue
+                xs, ys = zip(cihaz(sol, alt), cihaz(sag, ust), cihaz(sol, ust), cihaz(sag, alt))
+                r = [min(xs), min(ys), max(xs), max(ys)]
+                # Aynı satırdaki harfleri tek dikdörtgende birleştir
+                if kutular and abs(kutular[-1][1] - r[1]) <= 3 and abs(kutular[-1][3] - r[3]) <= 3 \
+                        and r[0] - kutular[-1][2] < (r[3] - r[1]) * 1.5:
+                    son = kutular[-1]
+                    kutular[-1] = [min(son[0], r[0]), min(son[1], r[1]), max(son[2], r[2]), max(son[3], r[3])]
+                else:
+                    kutular.append(r)
+        finally:
+            tp.close()
+            sayfa.close()
+        return [tuple(k) for k in kutular]
 
     def pdf_baytlari(self):
         if self._veri is not None:
