@@ -212,7 +212,8 @@ class YediZipArsiv(_Arsiv):
         uz = os.path.splitext(yol)[1].lower()
         self.tur = {".rar": "RAR", ".7z": "7z"}.get(uz, (imza_turu(yol) or "arşiv").upper())
         cikti, hata, kod = self._calistir(["l", "-slt", "-sccUTF-8", self._sifre_secenegi(), "--", yol])
-        metin = cikti.decode("utf-8", "replace")
+        # Windows'taki 7-Zip satırları \r\n ile bitirir; ayrıştırmadan önce tek biçime getir
+        metin = cikti.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
         try:
             self._sifre_hatasi_mi(metin + hata.decode("utf-8", "replace"))
         except ArsivSifreGerekli:
@@ -238,9 +239,11 @@ class YediZipArsiv(_Arsiv):
                 boyut = 0
             self.girisler.append(Giris(alanlar["Path"], boyut, klasor, alanlar.get("Encrypted") == "+",
                                        anahtar=alanlar["Path"]))
-        if not self.girisler and kod not in (0,):
+        if not self.girisler:
             self.kapat()
-            raise ArsivHatasi("Arşiv okunamadı: %s" % self._hata_ozeti(hata, cikti))
+            if kod == 0 and "\n----------\n" in metin:
+                raise ArsivHatasi("Arşiv boş.")
+            raise ArsivHatasi("Arşivin içeriği okunamadı: %s" % self._hata_ozeti(hata, cikti))
 
     def _sifre_secenegi(self):
         # Şifre verilmezse de -p geçilir; yoksa 7-Zip şifre sormak için bekler
